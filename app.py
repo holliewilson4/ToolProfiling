@@ -13,15 +13,13 @@ from PIL import Image
 from streamlit_webrtc import webrtc_streamer
 
 
-# ------------------------------------------------------------
 # Streamlit page and application settings
-# ------------------------------------------------------------
 
 st.set_page_config(page_title="Tool Profiling", page_icon="🛠️", layout="wide")
 
 st.title("🛠️ Tool Profiling")
 st.caption(
-    "Capture a shadowbox photograph using a browser-connected camera, or upload an image, "
+    "Capture a shadowbox photograph using a the integrated camera, or upload an image, "
     "to generate individual tool DXFs."
 )
 
@@ -33,13 +31,10 @@ UPLOAD_PREVIEW_HEIGHT = 360
 LIGHTBED_PREVIEW_WIDTH = 760
 LIGHTBED_PREVIEW_HEIGHT = 560
 
-# ------------------------------------------------------------
+
 # USB CAMERA SETTINGS — EDIT THESE IF YOUR CAMERA IS NOT FOUND
-# ------------------------------------------------------------
-# CAMERA_INDEX is the camera device number, NOT a folder/file path.
-# Usually 0 = first camera, 1 = second camera, 2 = third camera, etc.
-# If the laptop's built-in webcam is index 0, the ELP camera may be index 1.
-CAMERA_INDEX = 0  # EDIT THIS VALUE if the ELP camera is a different index.
+
+CAMERA_INDEX = 0  
 
 # These are the requested still-image dimensions for the ELP 16MP camera.
 # The camera/driver may choose a different supported resolution; the app
@@ -55,9 +50,7 @@ CAMERA_REFRESH_MS = 250
 OUTPUT_PIXELS_PER_MM = 3.0
 
 
-# ------------------------------------------------------------
 # Image loading and display
-# ------------------------------------------------------------
 
 def read_image(uploaded_file):
     data = np.frombuffer(uploaded_file.getvalue(), np.uint8)
@@ -67,7 +60,6 @@ def read_image(uploaded_file):
         raise ValueError("The uploaded file could not be read as an image.")
 
     return image
-
 
 def display_sized(image, max_width=DISPLAY_MAX_WIDTH, max_height=DISPLAY_MAX_HEIGHT):
     h, w = image.shape[:2]
@@ -175,9 +167,8 @@ def make_browser_camera_callback(frame_buffer, frame_lock):
     return video_frame_callback
 
 
-# ------------------------------------------------------------
 # Automatic lightbed detection
-# ------------------------------------------------------------
+
 
 def order_corners(points):
     """
@@ -403,9 +394,7 @@ def draw_bed_detection(image, corners, bed_width_mm, bed_height_mm):
     return preview
 
 
-# ------------------------------------------------------------
 # Tool contour processing
-# ------------------------------------------------------------
 
 def create_mask(image, threshold_value=140):
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
@@ -520,9 +509,8 @@ def offset_contour(contour, offset_mm, scale_mm_per_pixel):
     return adjusted
 
 
-# ------------------------------------------------------------
+
 # DXF and ZIP export
-# ------------------------------------------------------------
 
 def contour_points(contour, scale):
     points = [
@@ -628,9 +616,7 @@ def restore_detected_tool(index):
     st.session_state.rejected_tools = rejected
 
 
-# ------------------------------------------------------------
 # Session state
-# ------------------------------------------------------------
 
 if "processed" not in st.session_state:
     st.session_state.processed = None
@@ -654,17 +640,15 @@ if "browser_camera_frame_lock" not in st.session_state:
     st.session_state.browser_camera_frame_lock = threading.Lock()
 
 
-# ------------------------------------------------------------
-# User interface
-# ------------------------------------------------------------
 
+# User interface
 
 
 st.subheader("1. Capture or upload your shadowbox image")
 
 image_source = st.radio(
-    "Choose how to provide the shadowbox image",
-    ["Browser camera", "Upload image"],
+    "Choose how to capture the shadowbox image",
+    ["Integrated Camera", "Upload image"],
     horizontal=True,
     key="image_source_choice"
 )
@@ -675,10 +659,8 @@ current_id = None
 
 if image_source == "Browser camera":
     st.caption(
-        "Connect the ELP camera to the device running this browser. "
-        "Press START in the camera panel and allow camera access when your "
-        "browser asks for permission. The browser sends the live camera frames "
-        "to this application for capture and processing."
+        "Select START bellow to begin live capture of the shadowbox. "
+        "Once happy with the layout, capture the image to begin processing. "
     )
 
     if st.session_state.captured_camera_image is None:
@@ -708,7 +690,7 @@ if image_source == "Browser camera":
         )
 
         if camera_ctx.state.playing:
-            st.success("Browser camera connected. Check the live preview before capturing.")
+            st.success("USB Camera connected. ")
             if st.button(
                 "Capture photograph",
                 type="primary",
@@ -746,9 +728,9 @@ if image_source == "Browser camera":
             CAMERA_REQUESTED_HEIGHT
         ):
             st.warning(
-                "The browser camera stream did not provide the requested "
+                "The camera stream did not provide the requested "
                 f"{CAMERA_REQUESTED_WIDTH} × {CAMERA_REQUESTED_HEIGHT} resolution. "
-                "The camera/browser/WebRTC connection has supplied "
+                "The camera connection has supplied "
                 f"{captured_width} × {captured_height} pixels instead. "
                 "Check the captured image carefully before relying on small "
                 "tool details for machining."
@@ -836,8 +818,7 @@ if original is not None:
                     st.session_state.processed = None
                     st.error(
                         "The lightbed could not be identified confidently. "
-                        "Try a photograph with a clearer view of all four bed edges, "
-                        "less glare, and less background around the bed."
+                        "Try readjusting the camera and retaking the image. "
                     )
                 else:
                     corrected, scale = crop_and_calibrate(
@@ -1115,17 +1096,12 @@ if original is not None:
                             )
 
                 st.caption(
-                    "Downloads are generated by the browser. "
-                    "The app does not write to your laptop's original folders."
+                    "Locate your downloads within the browser. "
                 )
 
 
 st.divider()
 st.caption(
-    "The lightbed detection and final contoured preview are displayed in greyscale "
-    "with coloured boundary/contour overlays. The automatically corrected working "
-    "image is kept behind the scenes for calibration and DXF generation. "
-    "Automatic bed detection depends on the lightbed border being visible. "
     "Always inspect the detected boundary and DXF outlines before using "
     "the exported files for machining."
 )
