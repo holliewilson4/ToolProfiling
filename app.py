@@ -19,7 +19,7 @@ st.set_page_config(page_title="Tool Profiling", page_icon="🛠️", layout="wid
 
 st.title("🛠️ Tool Profiling")
 st.caption(
-    "Capture a shadowbox photograph using a the integrated camera, or upload an image, "
+    "Capture a shadowbox photograph using the integrated camera, or upload an image, "
     "to generate individual tool DXFs."
 )
 
@@ -657,9 +657,9 @@ uploaded = None
 original = None
 current_id = None
 
-if image_source == "Browser camera":
+if image_source == "Integrated Camera":
     st.caption(
-        "Select START bellow to begin live capture of the shadowbox. "
+        "Select START below to begin live capture of the shadowbox. "
         "Once happy with the layout, capture the image to begin processing. "
     )
 
@@ -690,7 +690,7 @@ if image_source == "Browser camera":
         )
 
         if camera_ctx.state.playing:
-            st.success("USB Camera connected. ")
+            st.success("Camera connected.")
             if st.button(
                 "Capture photograph",
                 type="primary",
