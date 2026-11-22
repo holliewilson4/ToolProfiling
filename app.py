@@ -1005,7 +1005,7 @@ if original is not None:
                     with offset_col:
                         st.number_input(
                             "Outline offset (mm)",
-                            min_value=-20.0,
+                            min_value=0.0,
                             max_value=20.0,
                             value=0.0,
                             step=0.1,
