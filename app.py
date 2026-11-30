@@ -1339,7 +1339,7 @@ if original is not None:
                 "Image threshold",
                 min_value=0,
                 max_value=255,
-                value=140
+                value=70
             )
 
         if st.button("Detect tools", type="primary"):
