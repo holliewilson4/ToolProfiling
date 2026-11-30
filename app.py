@@ -108,7 +108,7 @@ CUSTOM_CAMERA_HTML = """
     <video id="tp-camera-video" autoplay playsinline muted></video>
     <div id="tp-camera-placeholder">Waiting on Camera Connection...</div>
   </div>
-  <div class="tp-camera-help">The live preview uses a lower-resolution 4:3 view to match the captured photograph, helping you position the full lightbed accurately. Select “Prepare high-resolution image” before capturing.</div>
+  <div class="tp-camera-help">Position the lightbed using the live preview, then prepare and capture a still photograph without changing the live preview.</div>
 </div>
 """
 
@@ -289,68 +289,59 @@ export default function(component) {
   }
 
   async function switchToHighResolution() {
+    // Keep the live camera in its sharper positioning mode. Changing the
+    // video track to a high-resolution mode can make many webcams soften
+    // the image or change their exposure/sharpening. The still-photo API
+    // is used at capture time instead, where the camera supports it.
     if (!stream || busy) return;
-    busy = true;
     highResButton.disabled = true;
-    captureButton.disabled = true;
-    setStatus("Switching camera to high-resolution mode…");
-    const track = stream.getVideoTracks()[0];
-    const deviceId = track.getSettings().deviceId || deviceSelect.value;
-    try {
-      // Ask the camera for its maximum advertised native dimensions rather
-      // than capping it at a hard-coded 16 MP size or forcing a 4:3 crop.
-      const capabilities = track.getCapabilities ? track.getCapabilities() : {};
-      const maxWidth = capabilities.width && capabilities.width.max
-        ? capabilities.width.max : CAPTURE_WIDTH;
-      const maxHeight = capabilities.height && capabilities.height.max
-        ? capabilities.height.max : CAPTURE_HEIGHT;
-      try {
-        await track.applyConstraints({
-          width: { exact: maxWidth },
-          height: { exact: maxHeight },
-          frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
-        });
-      } catch (maximumModeError) {
-        // Some drivers advertise a range but do not expose its largest
-        // width/height pair as a valid mode. Retry with maximum ideals.
-        await track.applyConstraints({
-          width: { ideal: maxWidth },
-          height: { ideal: maxHeight },
-          frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
-        });
-      }
-      currentMode = "capture";
-    } catch (error) {
-      // Some camera drivers cannot change modes on an active track. Re-open it.
-      busy = false;
-      await startCamera("capture", deviceId || "");
-      return;
-    } finally {
-      busy = false;
-    }
-    await new Promise(resolve => setTimeout(resolve, 400));
-    const settings = track.getSettings();
-    setStatus(`High-resolution mode ready — ${settings.width || video.videoWidth} × ${settings.height || video.videoHeight} pixels. You can now capture.`);
     captureButton.disabled = false;
+    setStatus("Ready to capture. The live preview has been left unchanged.");
   }
 
   async function capturePhotograph() {
     if (!stream || video.readyState < 2 || busy) return;
     busy = true;
     captureButton.disabled = true;
-    setStatus("Preparing full-resolution photograph…");
+    setStatus("Capturing photograph…");
     try {
-      const width = video.videoWidth;
-      const height = video.videoHeight;
-      if (!width || !height) throw new Error("The camera has not produced a usable frame yet.");
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const context = canvas.getContext("2d", { alpha: false });
-      context.drawImage(video, 0, 0, width, height);
-      const blob = await new Promise((resolve, reject) => {
-        canvas.toBlob(result => result ? resolve(result) : reject(new Error("Could not encode the camera photograph.")), "image/jpeg", 0.99);
-      });
+      const track = stream.getVideoTracks()[0];
+      let blob = null;
+      let width = 0;
+      let height = 0;
+
+      // Prefer a genuine camera still photograph. This avoids switching the
+      // live video stream into a softer high-resolution video mode and avoids
+      // enlarging a video frame through a canvas.
+      if (typeof window.ImageCapture === "function") {
+        try {
+          const imageCapture = new ImageCapture(track);
+          blob = await imageCapture.takePhoto();
+          const bitmap = await createImageBitmap(blob);
+          width = bitmap.width;
+          height = bitmap.height;
+          bitmap.close();
+        } catch (photoError) {
+          // Fall back to the current live frame if this camera/browser does
+          // not support still capture. The live stream remains untouched.
+          blob = null;
+        }
+      }
+
+      if (!blob) {
+        width = video.videoWidth;
+        height = video.videoHeight;
+        if (!width || !height) throw new Error("The camera has not produced a usable frame yet.");
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d", { alpha: false });
+        context.drawImage(video, 0, 0, width, height);
+        blob = await new Promise((resolve, reject) => {
+          canvas.toBlob(result => result ? resolve(result) : reject(new Error("Could not encode the camera photograph.")), "image/jpeg", 0.99);
+        });
+      }
+
       const dataUrl = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
