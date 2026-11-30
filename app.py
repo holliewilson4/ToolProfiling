@@ -131,12 +131,20 @@ export default function(component) {
   // The status element was removed from the HTML, so reuse the existing help text instead.
   const status = parentElement.querySelector("#tp-camera-status") || parentElement.querySelector(".tp-camera-help");
   const placeholder = parentElement.querySelector("#tp-camera-placeholder");
-  const capturedMessage = parentElement.querySelector("#tp-camera-captured-message");
+  // There is no separate captured-message element in the camera HTML.
+  // Reuse the existing help text so the captured state does not dereference null.
+  const capturedMessage = parentElement.querySelector("#tp-camera-captured-message")
+    || parentElement.querySelector(".tp-camera-help");
 
   if (data?.has_capture) {
-    parentElement.querySelector(".tp-camera-controls").style.display = "none";
-    parentElement.querySelector(".tp-camera-video-wrap").style.display = "none";
-    capturedMessage.style.display = "block";
+    const controls = parentElement.querySelector(".tp-camera-controls");
+    const videoWrap = parentElement.querySelector(".tp-camera-video-wrap");
+    if (controls) controls.style.display = "none";
+    if (videoWrap) videoWrap.style.display = "none";
+    if (capturedMessage) {
+      capturedMessage.textContent = "Image captured. Use Retake image below if you want to take another photograph.";
+      capturedMessage.style.display = "block";
+    }
     return () => {};
   }
 
