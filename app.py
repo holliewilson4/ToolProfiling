@@ -912,7 +912,7 @@ if image_source == "Integrated Camera":
                 f"Requested high-resolution capture: {CAMERA_REQUESTED_WIDTH} × "
                 f"{CAMERA_REQUESTED_HEIGHT} pixels."
             )
-            elif (captured_width, captured_height) != (
+            if (captured_width, captured_height) != (
                 CAMERA_REQUESTED_WIDTH, CAMERA_REQUESTED_HEIGHT
             ):
                 st.info(
