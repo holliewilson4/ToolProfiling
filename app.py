@@ -129,7 +129,8 @@ export default function(component) {
   const highResButton = parentElement.querySelector("#tp-camera-highres");
   const captureButton = parentElement.querySelector("#tp-camera-capture");
   const stopButton = parentElement.querySelector("#tp-camera-stop");
-  const status = parentElement.querySelector("#tp-camera-status");
+  // The status element was removed from the HTML, so reuse the existing help text instead.
+  const status = parentElement.querySelector("#tp-camera-status") || parentElement.querySelector(".tp-camera-help");
   const placeholder = parentElement.querySelector("#tp-camera-placeholder");
   const capturedMessage = parentElement.querySelector("#tp-camera-captured-message");
 
