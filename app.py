@@ -112,6 +112,7 @@ CUSTOM_CAMERA_CSS = """
 .tp-camera-controls button { padding: 8px 12px; border: 1px solid var(--st-border-color, #999); border-radius: 7px; background: var(--st-secondary-background-color, #f5f5f5); color: var(--st-text-color); cursor: pointer; }
 .tp-camera-controls button:disabled { opacity: 0.45; cursor: not-allowed; }
 .tp-camera-controls button#tp-camera-capture { background: var(--st-primary-color, #ff4b4b); border-color: var(--st-primary-color, #ff4b4b); color: white; font-weight: 600; }
+.tp-camera-controls button#tp-camera-start { background: var(--st-primary-color, #ff4b4b); border-color: var(--st-primary-color, #ff4b4b); color: white; font-weight: 600; }
 .tp-camera-video-wrap { position: relative; width: 100%; max-width: 760px; min-height: 180px; background: #111; border-radius: 9px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
 #tp-camera-video { display: block; width: 100%; max-height: 520px; object-fit: contain; background: #111; }
 #tp-camera-placeholder { position: absolute; color: #eee; padding: 20px; text-align: center; }
