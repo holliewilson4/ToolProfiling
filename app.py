@@ -99,7 +99,6 @@ CUSTOM_CAMERA_HTML = """
     <video id="tp-camera-video" autoplay playsinline muted></video>
     <div id="tp-camera-placeholder">Waiting on Camera Connection...</div>
   </div>
-  <div id="tp-camera-captured-message" style="display:none; margin-top:10px;">Photograph captured and loaded into Tool Profiling. Use the Retake Image button below if you would like to capture another image.</div>
   <div class="tp-camera-help">The preview uses a lower resolution. Select “Prepare high-resolution image” before capturing. The camera's actual supported resolution will be reported after capture.</div>
 </div>
 """
@@ -311,7 +310,6 @@ export default function(component) {
         file_size: blob.size,
         captured_at: new Date().toISOString()
       });
-      setStatus(`Photograph captured (${width} × ${height}). Sending to Tool Profiling…`);
       stopTracks();
       startButton.disabled = false;
       highResButton.disabled = true;
@@ -868,7 +866,7 @@ current_id = None
 
 if image_source == "Integrated Camera":
     st.caption(
-        "Select the image capturing device:"
+        "Image Capture:"
     )
 
     existing_camera_state = st.session_state.get(CUSTOM_CAMERA_COMPONENT_KEY, {})
@@ -908,10 +906,6 @@ if image_source == "Integrated Camera":
             st.success(
                 f"Image captured "
                 f"({captured_width} × {captured_height} pixels)."
-            )
-            st.caption(
-                f"Requested high-resolution capture: {CAMERA_REQUESTED_WIDTH} × "
-                f"{CAMERA_REQUESTED_HEIGHT} pixels."
             )
             if (captured_width, captured_height) != (
                 CAMERA_REQUESTED_WIDTH, CAMERA_REQUESTED_HEIGHT
