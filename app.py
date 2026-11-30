@@ -867,9 +867,7 @@ current_id = None
 
 if image_source == "Integrated Camera":
     st.caption(
-        "The live preview runs locally in your browser. Only the captured still "
-        "photograph is sent to the application. This camera does not use WebRTC, "
-        "STUN, TURN or Cloudflare."
+        "Select the image capturing device:"
     )
 
     existing_camera_state = st.session_state.get(CUSTOM_CAMERA_COMPONENT_KEY, {})
@@ -901,49 +899,40 @@ if image_source == "Integrated Camera":
             image_array = np.frombuffer(image_bytes, dtype=np.uint8)
             original = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
             if original is None:
-                raise ValueError("The browser photograph could not be decoded.")
+                raise ValueError("The image could not be decoded.")
 
             photo_hash = hashlib.sha256(image_bytes).hexdigest()[:16]
             current_id = f"camera:{photo_hash}"
             captured_height, captured_width = original.shape[:2]
             st.success(
-                f"Photograph captured and loaded into Tool Profiling "
+                f"Image captured "
                 f"({captured_width} × {captured_height} pixels)."
             )
             st.caption(
                 f"Requested high-resolution capture: {CAMERA_REQUESTED_WIDTH} × "
-                f"{CAMERA_REQUESTED_HEIGHT} pixels. The actual dimensions depend "
-                "on the camera and browser."
+                f"{CAMERA_REQUESTED_HEIGHT} pixels."
             )
-            if captured_height < 900:
-                st.warning(
-                    "The captured image is below the expected 1080p height. "
-                    "Check the image carefully before relying on small tool details "
-                    "for machining."
-                )
             elif (captured_width, captured_height) != (
                 CAMERA_REQUESTED_WIDTH, CAMERA_REQUESTED_HEIGHT
             ):
                 st.info(
                     "The camera supplied a different resolution from the requested "
-                    "16 MP mode. This is normal if the camera or browser does not "
-                    "support that exact mode."
+                    "16 MP mode."
                 )
 
             st.button(
-                "Retake photograph",
+                "Retake image",
                 key="retake_custom_camera_photo",
                 on_click=clear_custom_camera_capture
             )
 
         except Exception as exc:
-            st.error(f"Could not read the camera photograph: {exc}")
+            st.error(f"Could not read the camera image: {exc}")
             st.stop()
     else:
         st.info(
-            "Select **Start camera**. Allow browser camera access, choose your "
-            "ELP USB camera if more than one camera is listed, position the tools, "
-            "prepare the high-resolution mode and then capture your photograph."
+            "Select **Start camera** to begin image capture. "
+            "Select the image capturing device and arrage the tools before capture."
         )
 
 else:
