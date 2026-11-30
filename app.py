@@ -87,21 +87,20 @@ CUSTOM_CAMERA_HTML = """
 <div class="tp-camera">
   <div class="tp-camera-controls">
     <label for="tp-camera-device">Camera</label>
-    <select id="tp-camera-device">
-      <option value="">Default camera (choose after starting)</option>
-    </select>
     <button id="tp-camera-start" type="button">Start camera</button>
-    <button id="tp-camera-highres" type="button" disabled>Prepare high-resolution photograph</button>
-    <button id="tp-camera-capture" type="button" disabled>Capture photograph</button>
+    <select id="tp-camera-device">
+      <option value="">Default camera </option>
+    </select>
+    <button id="tp-camera-highres" type="button" disabled>Prepare high-resolution image</button>
+    <button id="tp-camera-capture" type="button" disabled>Capture image</button>
     <button id="tp-camera-stop" type="button" disabled>Stop camera</button>
   </div>
   <div class="tp-camera-video-wrap">
     <video id="tp-camera-video" autoplay playsinline muted></video>
-    <div id="tp-camera-placeholder">Start the camera to see the live preview.</div>
+    <div id="tp-camera-placeholder">Waiting on Camera Connection...</div>
   </div>
-  <div id="tp-camera-status" role="status">Camera not started.</div>
-  <div id="tp-camera-captured-message" style="display:none; margin-top:10px;">Photograph captured and loaded into Tool Profiling. Use the Retake photograph button below if you want another image.</div>
-  <div class="tp-camera-help">The preview uses a lower resolution. Select “Prepare high-resolution photograph” before capturing. The camera's actual supported resolution will be reported after capture.</div>
+  <div id="tp-camera-captured-message" style="display:none; margin-top:10px;">Photograph captured and loaded into Tool Profiling. Use the Retake Image button below if you would like to capture another image.</div>
+  <div class="tp-camera-help">The preview uses a lower resolution. Select “Prepare high-resolution image” before capturing. The camera's actual supported resolution will be reported after capture.</div>
 </div>
 """
 
