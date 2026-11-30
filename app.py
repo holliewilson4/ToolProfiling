@@ -13,9 +13,34 @@ from PIL import Image
 from streamlit_webrtc import webrtc_streamer
 
 
+def configure_cloudflare_turn():
+    """Load optional Cloudflare TURN credentials from Streamlit secrets.
+
+    streamlit-webrtc 0.79.1 fetches short-lived ICE credentials automatically
+    when these environment variables are present and rtc_configuration is
+    omitted from webrtc_streamer().
+    """
+    try:
+        turn_key_id = st.secrets.get("CLOUDFLARE_TURN_KEY_ID")
+        turn_api_token = st.secrets.get("CLOUDFLARE_TURN_KEY_API_TOKEN")
+    except Exception:
+        turn_key_id = None
+        turn_api_token = None
+
+    if turn_key_id and turn_api_token:
+        os.environ["CLOUDFLARE_TURN_KEY_ID"] = str(turn_key_id)
+        os.environ["CLOUDFLARE_TURN_KEY_API_TOKEN"] = str(turn_api_token)
+
+    return bool(
+        os.environ.get("CLOUDFLARE_TURN_KEY_ID")
+        and os.environ.get("CLOUDFLARE_TURN_KEY_API_TOKEN")
+    )
+
+
 # Streamlit page and application settings
 
 st.set_page_config(page_title="Tool Profiling", page_icon="🛠️", layout="wide")
+CLOUDFLARE_TURN_CONFIGURED = configure_cloudflare_turn()
 
 st.title("🛠️ Tool Profiling")
 st.caption(
@@ -36,11 +61,20 @@ LIGHTBED_PREVIEW_HEIGHT = 560
 
 CAMERA_INDEX = 0  
 
-# These are the requested still-image dimensions for the ELP 16MP camera.
-# The camera/driver may choose a different supported resolution; the app
-# reports the actual resolution when the camera starts.
+# The browser uses a modest stream while positioning tools, then switches
+# to the camera's high-resolution mode only when the user is ready to capture.
+CAMERA_PREVIEW_REQUEST_WIDTH = 1280
+CAMERA_PREVIEW_REQUEST_HEIGHT = 720
+CAMERA_PREVIEW_FPS = 15
+CAMERA_PREVIEW_MAX_FPS = 20
+
+# Requested still-image dimensions for the ELP 16MP camera. The browser may
+# choose a supported mode close to this if the camera/driver cannot provide it.
 CAMERA_REQUESTED_WIDTH = 4656
 CAMERA_REQUESTED_HEIGHT = 3496
+CAMERA_CAPTURE_FPS = 10
+CAMERA_CAPTURE_MAX_FPS = 12
+
 CAMERA_PREVIEW_WIDTH = 760
 CAMERA_PREVIEW_HEIGHT = 520
 CAMERA_REFRESH_MS = 250
@@ -633,6 +667,9 @@ if "captured_camera_image" not in st.session_state:
 if "captured_camera_id" not in st.session_state:
     st.session_state.captured_camera_id = None
 
+if "browser_camera_mode" not in st.session_state:
+    st.session_state.browser_camera_mode = "preview"
+
 if "browser_camera_frame_buffer" not in st.session_state:
     st.session_state.browser_camera_frame_buffer = {"frame": None}
 
@@ -659,62 +696,145 @@ current_id = None
 
 if image_source == "Integrated Camera":
     st.caption(
-        "Select START below to begin live capture of the shadowbox. "
-        "Once happy with the layout, capture the image to begin processing. "
+        "Use the lower-resolution live preview to position the tools. When ready, "
+        "switch to high-resolution capture before taking the photograph."
     )
 
     if st.session_state.captured_camera_image is None:
         camera_frame_buffer = st.session_state.browser_camera_frame_buffer
         camera_frame_lock = st.session_state.browser_camera_frame_lock
+        camera_mode = st.session_state.browser_camera_mode
+
+        # TURN is optional for networks that permit direct WebRTC connections.
+        # When Cloudflare credentials are present, streamlit-webrtc automatically
+        # obtains temporary TURN/STUN credentials because rtc_configuration is
+        # deliberately omitted. Otherwise, use two free public STUN servers.
+        webrtc_options = {}
+        if not CLOUDFLARE_TURN_CONFIGURED:
+            webrtc_options["rtc_configuration"] = {
+                "iceServers": [
+                    {"urls": ["stun:stun.l.google.com:19302"]},
+                    {"urls": ["stun:stun.cloudflare.com:3478"]}
+                ]
+            }
+
+        if camera_mode == "preview":
+            st.info(
+                "Live positioning mode: 1280 × 720 requested, up to "
+                f"{CAMERA_PREVIEW_FPS} frames per second."
+            )
+            camera_key = "tool_profiling_camera_preview"
+            video_constraints = {
+                "width": {"ideal": CAMERA_PREVIEW_REQUEST_WIDTH},
+                "height": {"ideal": CAMERA_PREVIEW_REQUEST_HEIGHT},
+                "frameRate": {
+                    "ideal": CAMERA_PREVIEW_FPS,
+                    "max": CAMERA_PREVIEW_MAX_FPS
+                }
+            }
+        else:
+            st.info(
+                "High-resolution capture mode: requesting "
+                f"{CAMERA_REQUESTED_WIDTH} × {CAMERA_REQUESTED_HEIGHT} pixels. "
+                "Allow a few seconds for the camera to change modes, then press "
+                "START in the camera panel again."
+            )
+            camera_key = "tool_profiling_camera_high_resolution"
+            video_constraints = {
+                "width": {"ideal": CAMERA_REQUESTED_WIDTH},
+                "height": {"ideal": CAMERA_REQUESTED_HEIGHT},
+                "frameRate": {
+                    "ideal": CAMERA_CAPTURE_FPS,
+                    "max": CAMERA_CAPTURE_MAX_FPS
+                }
+            }
 
         camera_ctx = webrtc_streamer(
-            key="tool_profiling_browser_camera",
+            key=camera_key,
             video_frame_callback=make_browser_camera_callback(
                 camera_frame_buffer,
                 camera_frame_lock
             ),
             media_stream_constraints={
-                "video": {
-                    "width": {"ideal": CAMERA_REQUESTED_WIDTH},
-                    "height": {"ideal": CAMERA_REQUESTED_HEIGHT},
-                    "frameRate": {"ideal": 5, "max": 10}
-                },
+                "video": video_constraints,
                 "audio": False
             },
-            rtc_configuration={
-                "iceServers": [
-                    {"urls": ["stun:stun.l.google.com:19302"]}
-                ]
-            },
-            async_processing=False
+            async_processing=False,
+            **webrtc_options
         )
 
-        if camera_ctx.state.playing:
-            st.success("Camera connected.")
-            if st.button(
-                "Capture photograph",
-                type="primary",
-                key="capture_browser_camera"
-            ):
-                with camera_frame_lock:
-                    frame = camera_frame_buffer.get("frame")
-                    captured_frame = frame.copy() if frame is not None else None
+        with camera_frame_lock:
+            latest_frame = camera_frame_buffer.get("frame")
+            latest_frame_size = (
+                (latest_frame.shape[1], latest_frame.shape[0])
+                if latest_frame is not None else None
+            )
 
-                if captured_frame is None:
-                    st.warning(
-                        "The camera has started, but no frame has arrived yet. "
-                        "Wait a moment and try capturing again."
-                    )
-                else:
-                    st.session_state.captured_camera_image = captured_frame
-                    st.session_state.captured_camera_id = uuid.uuid4().hex[:12]
+        if camera_ctx.state.playing:
+            st.success("Camera stream is running.")
+            if latest_frame_size:
+                st.caption(
+                    f"Frames currently arriving: {latest_frame_size[0]} × "
+                    f"{latest_frame_size[1]} pixels."
+                )
+            else:
+                st.caption("Waiting for the first camera frame…")
+
+            if camera_mode == "preview":
+                if st.button(
+                    "Prepare high-resolution photograph",
+                    type="primary",
+                    key="prepare_high_resolution_camera"
+                ):
+                    with camera_frame_lock:
+                        camera_frame_buffer["frame"] = None
+                    st.session_state.browser_camera_mode = "capture"
+                    st.rerun()
+            else:
+                if st.button(
+                    "Capture photograph",
+                    type="primary",
+                    key="capture_high_resolution_camera"
+                ):
+                    with camera_frame_lock:
+                        frame = camera_frame_buffer.get("frame")
+                        captured_frame = frame.copy() if frame is not None else None
+
+                    if captured_frame is None:
+                        st.warning(
+                            "The camera has started, but no frame has arrived yet. "
+                            "Wait a moment and try again."
+                        )
+                    else:
+                        st.session_state.captured_camera_image = captured_frame
+                        st.session_state.captured_camera_id = uuid.uuid4().hex[:12]
+                        st.session_state.browser_camera_mode = "preview"
+                        st.rerun()
+
+                if st.button(
+                    "Return to live positioning preview",
+                    key="return_to_camera_preview"
+                ):
+                    with camera_frame_lock:
+                        camera_frame_buffer["frame"] = None
+                    st.session_state.browser_camera_mode = "preview"
                     st.rerun()
         else:
             st.info(
-                "Select **START** in the camera panel. Your browser should then "
-                "ask permission to use a camera. If permission was previously "
+                "Select **START** in the camera panel. Your browser should ask "
+                "permission to use the camera. If permission was previously "
                 "denied, allow it in the browser's site settings and reload."
             )
+
+        if not CLOUDFLARE_TURN_CONFIGURED:
+            st.caption(
+                "Direct STUN connection is enabled. If the camera is selectable "
+                "but the preview still times out on Streamlit Community Cloud, "
+                "the network may require a TURN relay. Cloudflare's free monthly "
+                "allowance can be configured in Streamlit Secrets; no paid "
+                "subscription is required to start."
+            )
+
     else:
         original = st.session_state.captured_camera_image
         current_id = f"camera:{st.session_state.captured_camera_id}"
@@ -728,9 +848,9 @@ if image_source == "Integrated Camera":
             CAMERA_REQUESTED_HEIGHT
         ):
             st.warning(
-                "The camera stream did not provide the requested "
+                "The camera did not provide the exact requested "
                 f"{CAMERA_REQUESTED_WIDTH} × {CAMERA_REQUESTED_HEIGHT} resolution. "
-                "The camera connection has supplied "
+                "It supplied "
                 f"{captured_width} × {captured_height} pixels instead. "
                 "Check the captured image carefully before relying on small "
                 "tool details for machining."
@@ -738,7 +858,9 @@ if image_source == "Integrated Camera":
         if st.button("Retake photograph"):
             st.session_state.captured_camera_image = None
             st.session_state.captured_camera_id = None
-            st.session_state.browser_camera_frame_buffer["frame"] = None
+            st.session_state.browser_camera_mode = "preview"
+            with st.session_state.browser_camera_frame_lock:
+                st.session_state.browser_camera_frame_buffer["frame"] = None
             st.rerun()
 
 else:
