@@ -797,7 +797,8 @@ def cadquery_available():
     try:
         import cadquery  # noqa: F401
         return True
-    except Exception:
+    except Exception as exc:
+        st.session_state["cadquery_error"] = f"{type(exc).__name__}: {exc}"
         return False
 
 
@@ -1413,6 +1414,9 @@ if original is not None:
                                 "requirements.txt (or run `pip install cadquery`) "
                                 "and restart the app."
                             )
+                            # NEW: show the real error
+                            if st.session_state.get("cadquery_error"):
+                                st.caption(st.session_state["cadquery_error"])
                         elif not step_positions:
                             st.caption(
                                 "To export STEP files, enter a depth above 0 mm for at "
