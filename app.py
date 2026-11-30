@@ -1290,7 +1290,7 @@ if original is not None:
                         )
                     with depth_col:
                         st.number_input(
-                            "Depth (mm) – optional",
+                            "Depth (mm)",
                             min_value=0.0,
                             max_value=500.0,
                             value=0.0,
