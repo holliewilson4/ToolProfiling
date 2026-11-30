@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import io
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -790,6 +791,89 @@ def make_zip(contours, names, scale):
     return memory.getvalue()
 
 
+# STEP export (extruded tool outlines)
+
+def cadquery_available():
+    try:
+        import cadquery  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def safe_file_stem(name):
+    safe = "".join(
+        character if character.isalnum() or character in "-_ "
+        else "_"
+        for character in name
+    ).strip()
+    return safe or "Tool"
+
+
+@st.cache_data(show_spinner=False)
+def make_step_bytes(points, depth_mm):
+    """
+    Extrude one closed outline (points in mm) by depth_mm along +Z
+    and return the STEP file contents as bytes.
+    """
+    import cadquery as cq
+
+    cleaned = []
+    for x, y in points:
+        if (
+            not cleaned
+            or abs(x - cleaned[-1][0]) > 1e-6
+            or abs(y - cleaned[-1][1]) > 1e-6
+        ):
+            cleaned.append((x, y))
+
+    # contour_points() repeats the first point at the end; drop it.
+    if len(cleaned) > 1 and (
+        abs(cleaned[0][0] - cleaned[-1][0]) <= 1e-6
+        and abs(cleaned[0][1] - cleaned[-1][1]) <= 1e-6
+    ):
+        cleaned.pop()
+
+    if len(cleaned) < 3:
+        raise ValueError("Outline has too few points to extrude.")
+
+    solid = (
+        cq.Workplane("XY")
+        .polyline(cleaned)
+        .close()
+        .extrude(float(depth_mm))
+    )
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "tool.step"
+        cq.exporters.export(solid, str(path))
+        return path.read_bytes()
+
+
+def make_step_zip(contours, names, depths, scale):
+    memory = io.BytesIO()
+    used_names = set()
+
+    with zipfile.ZipFile(memory, "w", zipfile.ZIP_DEFLATED) as zip_file:
+        for contour, name, depth in zip(contours, names, depths):
+            stem = safe_file_stem(name)
+            unique = stem
+            counter = 2
+            while unique in used_names:
+                unique = f"{stem}_{counter}"
+                counter += 1
+            used_names.add(unique)
+
+            step_bytes = make_step_bytes(
+                tuple(contour_points(contour, scale)),
+                float(depth)
+            )
+            zip_file.writestr(f"{unique}_step.step", step_bytes)
+
+    memory.seek(0)
+    return memory.getvalue()
+
+
 def annotate_image(corrected, contours, names):
     # Keep the final preview monochrome so tool edges stand out clearly.
     gray = cv2.cvtColor(corrected, cv2.COLOR_BGR2GRAY)
@@ -1181,8 +1265,8 @@ if original is not None:
 
                 for position, index in enumerate(kept_indices):
                     default_name = f"Tool_{position + 1}"
-                    name_col, offset_col, reject_col = st.columns(
-                        [4, 2, 1],
+                    name_col, offset_col, depth_col, reject_col = st.columns(
+                        [4, 2, 2, 1],
                         vertical_alignment="bottom"
                     )
                     with name_col:
@@ -1203,6 +1287,17 @@ if original is not None:
                             step=0.1,
                             format="%.1f",
                             key=f"tool_offset_{current_id}_{index}"
+                        )
+                    with depth_col:
+                        st.number_input(
+                            "Depth (mm) – optional",
+                            min_value=0.0,
+                            max_value=500.0,
+                            value=0.0,
+                            step=0.5,
+                            format="%.1f",
+                            key=f"tool_depth_{current_id}_{index}",
+                            help="Leave at 0 to skip STEP export for this tool"
                         )
                     with reject_col:
                         st.button(
@@ -1246,6 +1341,10 @@ if original is not None:
                     offset_contour(contour, offset_mm, scale)
                     for contour, offset_mm in zip(kept_contours, offsets_mm)
                 ]
+                depths_mm = [
+                    float(st.session_state.get(f"tool_depth_{current_id}_{i}", 0.0))
+                    for i in kept_indices
+                ]
 
                 # This is the final named preview and is also the image downloaded.
                 preview = annotate_image(corrected, adjusted_contours, names)
@@ -1255,6 +1354,22 @@ if original is not None:
                 if not kept_contours:
                     st.info("Restore or keep at least one outline before exporting.")
                 else:
+                    with st.expander(
+                        "Choose which tools to include in the individual DXF and STEP downloads",
+                        expanded=True
+                    ):
+                        selected_positions = []
+                        for position, index in enumerate(kept_indices):
+                            if st.checkbox(
+                                names[position],
+                                value=True,
+                                key=f"tool_select_{current_id}_{index}"
+                            ):
+                                selected_positions.append(position)
+
+                    selected_contours = [adjusted_contours[p] for p in selected_positions]
+                    selected_names = [names[p] for p in selected_positions]
+
                     col1, col2, col3 = st.columns(3)
 
                     with col1:
@@ -1269,10 +1384,11 @@ if original is not None:
                     with col2:
                         st.download_button(
                             "Download individual DXFs (ZIP)",
-                            data=make_zip(adjusted_contours, names, scale),
+                            data=make_zip(selected_contours, selected_names, scale),
                             file_name=f"{image_name}_individual_tools.zip",
                             mime="application/zip",
-                            use_container_width=True
+                            use_container_width=True,
+                            disabled=not selected_positions
                         )
 
                     with col3:
@@ -1286,6 +1402,38 @@ if original is not None:
                                 mime="image/jpeg",
                                 use_container_width=True
                             )
+
+                    step_positions = [p for p in selected_positions if depths_mm[p] > 0]
+                    step_col, _, _ = st.columns(3)
+
+                    with step_col:
+                        if not cadquery_available():
+                            st.warning(
+                                "STEP export needs CadQuery. Add `cadquery` to "
+                                "requirements.txt (or run `pip install cadquery`) "
+                                "and restart the app."
+                            )
+                        elif not step_positions:
+                            st.caption(
+                                "To export STEP files, enter a depth above 0 mm for at "
+                                "least one ticked tool."
+                            )
+                        else:
+                            try:
+                                st.download_button(
+                                    "Download individual STEP files (ZIP)",
+                                    data=make_step_zip(
+                                        [adjusted_contours[p] for p in step_positions],
+                                        [names[p] for p in step_positions],
+                                        [depths_mm[p] for p in step_positions],
+                                        scale
+                                    ),
+                                    file_name=f"{image_name}_individual_tools_STEP.zip",
+                                    mime="application/zip",
+                                    use_container_width=True
+                                )
+                            except Exception as exc:
+                                st.error(f"Could not create STEP files: {exc}")
 
                 st.caption(
                     "Locate your downloads within the browser. "
