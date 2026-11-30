@@ -1,7 +1,6 @@
+import base64
+import hashlib
 import io
-import os
-import threading
-import uuid
 import zipfile
 from pathlib import Path
 
@@ -10,41 +9,16 @@ import ezdxf
 import numpy as np
 import streamlit as st
 from PIL import Image
-from streamlit_webrtc import webrtc_streamer
 
-
-def configure_cloudflare_turn():
-    """Load optional Cloudflare TURN credentials from Streamlit secrets.
-
-    streamlit-webrtc 0.79.1 fetches short-lived ICE credentials automatically
-    when these environment variables are present and rtc_configuration is
-    omitted from webrtc_streamer().
-    """
-    try:
-        turn_key_id = st.secrets.get("CLOUDFLARE_TURN_KEY_ID")
-        turn_api_token = st.secrets.get("CLOUDFLARE_TURN_KEY_API_TOKEN")
-    except Exception:
-        turn_key_id = None
-        turn_api_token = None
-
-    if turn_key_id and turn_api_token:
-        os.environ["CLOUDFLARE_TURN_KEY_ID"] = str(turn_key_id)
-        os.environ["CLOUDFLARE_TURN_KEY_API_TOKEN"] = str(turn_api_token)
-
-    return bool(
-        os.environ.get("CLOUDFLARE_TURN_KEY_ID")
-        and os.environ.get("CLOUDFLARE_TURN_KEY_API_TOKEN")
-    )
 
 
 # Streamlit page and application settings
 
 st.set_page_config(page_title="Tool Profiling", page_icon="🛠️", layout="wide")
-CLOUDFLARE_TURN_CONFIGURED = configure_cloudflare_turn()
 
 st.title("🛠️ Tool Profiling")
 st.caption(
-    "Capture a shadowbox photograph using the integrated camera, or upload an image, "
+    "Capture a shadowbox photograph directly in your browser, or upload an image, "
     "to generate individual tool DXFs."
 )
 
@@ -57,27 +31,18 @@ LIGHTBED_PREVIEW_WIDTH = 760
 LIGHTBED_PREVIEW_HEIGHT = 560
 
 
-# USB CAMERA SETTINGS — EDIT THESE IF YOUR CAMERA IS NOT FOUND
-
-CAMERA_INDEX = 0  
-
-# The browser uses a modest stream while positioning tools, then switches
-# to the camera's high-resolution mode only when the user is ready to capture.
+# CUSTOM BROWSER CAMERA SETTINGS
+# Live positioning happens locally in the browser. A high-resolution still
+# image is transferred to Python only after the user presses Capture.
 CAMERA_PREVIEW_REQUEST_WIDTH = 1280
 CAMERA_PREVIEW_REQUEST_HEIGHT = 720
 CAMERA_PREVIEW_FPS = 15
 CAMERA_PREVIEW_MAX_FPS = 20
-
-# Requested still-image dimensions for the ELP 16MP camera. The browser may
-# choose a supported mode close to this if the camera/driver cannot provide it.
 CAMERA_REQUESTED_WIDTH = 4656
 CAMERA_REQUESTED_HEIGHT = 3496
 CAMERA_CAPTURE_FPS = 10
 CAMERA_CAPTURE_MAX_FPS = 12
-
-CAMERA_PREVIEW_WIDTH = 760
-CAMERA_PREVIEW_HEIGHT = 520
-CAMERA_REFRESH_MS = 250
+CUSTOM_CAMERA_COMPONENT_KEY = "tool_profiling_custom_browser_camera"
 
 # The corrected image is generated at this resolution.
 # DXF dimensions are still exported in millimetres.
@@ -112,93 +77,303 @@ def display_sized(image, max_width=DISPLAY_MAX_WIDTH, max_height=DISPLAY_MAX_HEI
     return Image.fromarray(rgb)
 
 
-def open_usb_camera(camera_index=CAMERA_INDEX):
-    """Open the locally connected USB camera using its OpenCV device index."""
-    if os.name == "nt":
-        # DirectShow is generally a useful backend for USB UVC cameras on Windows.
-        camera = cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
-    else:
-        camera = cv2.VideoCapture(camera_index)
 
-    if not camera.isOpened():
-        camera.release()
-        raise RuntimeError(
-            f"Could not open camera index {camera_index}. "
-            "Check the USB connection and try another CAMERA_INDEX value."
-        )
+# Custom browser camera component
+# Camera preview and capture run in the user's browser using getUserMedia.
+# Only a compressed still photograph is sent back to Python. This avoids
+# continuous WebRTC video transport and does not require STUN/TURN services.
 
-    # Request MJPEG, which is commonly used by high-resolution USB cameras.
-    camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-    camera.set(cv2.CAP_PROP_FRAME_WIDTH, CAMERA_REQUESTED_WIDTH)
-    camera.set(cv2.CAP_PROP_FRAME_HEIGHT, CAMERA_REQUESTED_HEIGHT)
-    camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+CUSTOM_CAMERA_HTML = """
+<div class="tp-camera">
+  <div class="tp-camera-controls">
+    <label for="tp-camera-device">Camera</label>
+    <select id="tp-camera-device">
+      <option value="">Default camera (choose after starting)</option>
+    </select>
+    <button id="tp-camera-start" type="button">Start camera</button>
+    <button id="tp-camera-highres" type="button" disabled>Prepare high-resolution photograph</button>
+    <button id="tp-camera-capture" type="button" disabled>Capture photograph</button>
+    <button id="tp-camera-stop" type="button" disabled>Stop camera</button>
+  </div>
+  <div class="tp-camera-video-wrap">
+    <video id="tp-camera-video" autoplay playsinline muted></video>
+    <div id="tp-camera-placeholder">Start the camera to see the live preview.</div>
+  </div>
+  <div id="tp-camera-status" role="status">Camera not started.</div>
+  <div id="tp-camera-captured-message" style="display:none; margin-top:10px;">Photograph captured and loaded into Tool Profiling. Use the Retake photograph button below if you want another image.</div>
+  <div class="tp-camera-help">The preview uses a lower resolution. Select “Prepare high-resolution photograph” before capturing. The camera's actual supported resolution will be reported after capture.</div>
+</div>
+"""
 
-    return camera
+CUSTOM_CAMERA_CSS = """
+.tp-camera { width: 100%; font-family: var(--st-font, sans-serif); color: var(--st-text-color); }
+.tp-camera-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.tp-camera-controls label { font-size: 0.9rem; font-weight: 600; }
+.tp-camera-controls select { min-width: 210px; max-width: 100%; padding: 8px; border: 1px solid var(--st-border-color, #999); border-radius: 6px; background: var(--st-secondary-background-color, #fff); color: var(--st-text-color); }
+.tp-camera-controls button { padding: 8px 12px; border: 1px solid var(--st-border-color, #999); border-radius: 7px; background: var(--st-secondary-background-color, #f5f5f5); color: var(--st-text-color); cursor: pointer; }
+.tp-camera-controls button:disabled { opacity: 0.45; cursor: not-allowed; }
+.tp-camera-controls button#tp-camera-capture { background: var(--st-primary-color, #ff4b4b); border-color: var(--st-primary-color, #ff4b4b); color: white; font-weight: 600; }
+.tp-camera-video-wrap { position: relative; width: 100%; max-width: 760px; min-height: 180px; background: #111; border-radius: 9px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+#tp-camera-video { display: block; width: 100%; max-height: 520px; object-fit: contain; background: #111; }
+#tp-camera-placeholder { position: absolute; color: #eee; padding: 20px; text-align: center; }
+#tp-camera-status { margin-top: 9px; font-size: 0.9rem; font-weight: 600; }
+.tp-camera-help { margin-top: 5px; font-size: 0.8rem; color: var(--st-text-color); opacity: 0.75; }
+"""
+
+CUSTOM_CAMERA_JS = r"""
+export default function(component) {
+  const { parentElement, setStateValue, data } = component;
+  const video = parentElement.querySelector("#tp-camera-video");
+  const deviceSelect = parentElement.querySelector("#tp-camera-device");
+  const startButton = parentElement.querySelector("#tp-camera-start");
+  const highResButton = parentElement.querySelector("#tp-camera-highres");
+  const captureButton = parentElement.querySelector("#tp-camera-capture");
+  const stopButton = parentElement.querySelector("#tp-camera-stop");
+  const status = parentElement.querySelector("#tp-camera-status");
+  const placeholder = parentElement.querySelector("#tp-camera-placeholder");
+  const capturedMessage = parentElement.querySelector("#tp-camera-captured-message");
+
+  if (data?.has_capture) {
+    parentElement.querySelector(".tp-camera-controls").style.display = "none";
+    parentElement.querySelector(".tp-camera-video-wrap").style.display = "none";
+    capturedMessage.style.display = "block";
+    return () => {};
+  }
+
+  let stream = null;
+  let currentMode = "preview";
+  let active = true;
+  let busy = false;
+
+  const PREVIEW_WIDTH = data?.preview_width || 1280;
+  const PREVIEW_HEIGHT = data?.preview_height || 720;
+  const PREVIEW_FPS = data?.preview_fps || 15;
+  const PREVIEW_MAX_FPS = data?.preview_max_fps || 20;
+  const CAPTURE_WIDTH = data?.capture_width || 4656;
+  const CAPTURE_HEIGHT = data?.capture_height || 3496;
+  const CAPTURE_FPS = data?.capture_fps || 10;
+  const CAPTURE_MAX_FPS = data?.capture_max_fps || 12;
+
+  function setStatus(message, isError = false) {
+    status.textContent = message;
+    status.style.color = isError ? "#d9534f" : "var(--st-text-color)";
+  }
+
+  function stopTracks() {
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+      stream = null;
+    }
+    video.srcObject = null;
+  }
+
+  async function refreshDeviceList() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cameras = devices.filter(device => device.kind === "videoinput");
+      const selected = stream && stream.getVideoTracks().length
+        ? stream.getVideoTracks()[0].getSettings().deviceId
+        : deviceSelect.value;
+      deviceSelect.innerHTML = "";
+      cameras.forEach((camera, index) => {
+        const option = document.createElement("option");
+        option.value = camera.deviceId;
+        option.textContent = camera.label || `Camera ${index + 1}`;
+        deviceSelect.appendChild(option);
+      });
+      if (selected && cameras.some(camera => camera.deviceId === selected)) {
+        deviceSelect.value = selected;
+      }
+    } catch (error) {
+      // Device enumeration is optional; the default camera can still work.
+    }
+  }
+
+  async function startCamera(mode = "preview", preferredDeviceId = "") {
+    if (busy) return;
+    busy = true;
+    startButton.disabled = true;
+    highResButton.disabled = true;
+    captureButton.disabled = true;
+    setStatus("Requesting camera permission…");
+
+    try {
+      stopTracks();
+      const isCapture = mode === "capture";
+      const videoConstraints = {
+        width: { ideal: isCapture ? CAPTURE_WIDTH : PREVIEW_WIDTH },
+        height: { ideal: isCapture ? CAPTURE_HEIGHT : PREVIEW_HEIGHT },
+        frameRate: {
+          ideal: isCapture ? CAPTURE_FPS : PREVIEW_FPS,
+          max: isCapture ? CAPTURE_MAX_FPS : PREVIEW_MAX_FPS
+        }
+      };
+      if (preferredDeviceId) videoConstraints.deviceId = { exact: preferredDeviceId };
+
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: videoConstraints,
+        audio: false
+      });
+      video.srcObject = stream;
+      await video.play();
+      currentMode = mode;
+      placeholder.style.display = "none";
+      await refreshDeviceList();
+
+      const track = stream.getVideoTracks()[0];
+      const settings = track.getSettings();
+      const width = settings.width || video.videoWidth;
+      const height = settings.height || video.videoHeight;
+      setStatus(`Camera running — ${width} × ${height} pixels (${currentMode === "preview" ? "positioning preview" : "high-resolution mode"}).`);
+      highResButton.disabled = currentMode === "capture";
+      captureButton.disabled = currentMode !== "capture";
+      stopButton.disabled = false;
+      startButton.textContent = "Restart camera";
+    } catch (error) {
+      stopTracks();
+      placeholder.style.display = "block";
+      let message = error && error.message ? error.message : String(error);
+      if (error && error.name === "NotAllowedError") {
+        message = "Camera permission was denied. Allow camera access in your browser's site settings and try again.";
+      } else if (error && error.name === "NotFoundError") {
+        message = "No camera was found. Check that the USB camera is connected.";
+      } else if (error && error.name === "NotReadableError") {
+        message = "The camera may already be in use by another application. Close other camera apps and try again.";
+      }
+      setStatus(message, true);
+      startButton.disabled = false;
+      highResButton.disabled = true;
+      captureButton.disabled = true;
+      stopButton.disabled = true;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function switchToHighResolution() {
+    if (!stream || busy) return;
+    busy = true;
+    highResButton.disabled = true;
+    captureButton.disabled = true;
+    setStatus("Switching camera to high-resolution mode…");
+    const track = stream.getVideoTracks()[0];
+    const deviceId = track.getSettings().deviceId || deviceSelect.value;
+    try {
+      await track.applyConstraints({
+        width: { ideal: CAPTURE_WIDTH },
+        height: { ideal: CAPTURE_HEIGHT },
+        frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
+      });
+      currentMode = "capture";
+    } catch (error) {
+      // Some camera drivers cannot change modes on an active track. Re-open it.
+      busy = false;
+      await startCamera("capture", deviceId || "");
+      return;
+    } finally {
+      busy = false;
+    }
+    await new Promise(resolve => setTimeout(resolve, 400));
+    const settings = track.getSettings();
+    setStatus(`High-resolution mode ready — ${settings.width || video.videoWidth} × ${settings.height || video.videoHeight} pixels. You can now capture.`);
+    captureButton.disabled = false;
+  }
+
+  async function capturePhotograph() {
+    if (!stream || video.readyState < 2 || busy) return;
+    busy = true;
+    captureButton.disabled = true;
+    setStatus("Preparing full-resolution photograph…");
+    try {
+      const width = video.videoWidth;
+      const height = video.videoHeight;
+      if (!width || !height) throw new Error("The camera has not produced a usable frame yet.");
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d", { alpha: false });
+      context.drawImage(video, 0, 0, width, height);
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob(result => result ? resolve(result) : reject(new Error("Could not encode the camera photograph.")), "image/jpeg", 0.96);
+      });
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("Could not read the captured photograph."));
+        reader.readAsDataURL(blob);
+      });
+      setStateValue("capture", {
+        data_url: dataUrl,
+        width: width,
+        height: height,
+        file_size: blob.size,
+        captured_at: new Date().toISOString()
+      });
+      setStatus(`Photograph captured (${width} × ${height}). Sending to Tool Profiling…`);
+      stopTracks();
+      startButton.disabled = false;
+      highResButton.disabled = true;
+      captureButton.disabled = true;
+      stopButton.disabled = true;
+    } catch (error) {
+      setStatus(error.message || String(error), true);
+      captureButton.disabled = false;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function stopCamera() {
+    stopTracks();
+    currentMode = "preview";
+    placeholder.style.display = "block";
+    setStatus("Camera stopped.");
+    startButton.disabled = false;
+    highResButton.disabled = true;
+    captureButton.disabled = true;
+    stopButton.disabled = true;
+  }
+
+  const onStartClick = () => startCamera("preview", deviceSelect.value);
+  const onHighResClick = () => switchToHighResolution();
+  const onCaptureClick = () => capturePhotograph();
+  const onStopClick = () => stopCamera();
+  const onDeviceChange = () => {
+    if (stream) startCamera(currentMode, deviceSelect.value);
+  };
+  startButton.addEventListener("click", onStartClick);
+  highResButton.addEventListener("click", onHighResClick);
+  captureButton.addEventListener("click", onCaptureClick);
+  stopButton.addEventListener("click", onStopClick);
+  deviceSelect.addEventListener("change", onDeviceChange);
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setStatus("This browser does not support camera access. Use a recent version of Chrome or Edge over HTTPS.", true);
+    startButton.disabled = true;
+  }
+
+  return () => {
+    active = false;
+    stopTracks();
+    startButton.removeEventListener("click", onStartClick);
+    highResButton.removeEventListener("click", onHighResClick);
+    captureButton.removeEventListener("click", onCaptureClick);
+    stopButton.removeEventListener("click", onStopClick);
+    deviceSelect.removeEventListener("change", onDeviceChange);
+  };
+}
+"""
 
 
-def release_usb_camera():
-    """Safely release the camera when stopping preview or changing source."""
-    camera = st.session_state.get("usb_camera")
-    if camera is not None:
-        camera.release()
-    st.session_state.usb_camera = None
+browser_camera_component = st.components.v2.component(
+    name="tool_profiling_browser_camera",
+    html=CUSTOM_CAMERA_HTML,
+    css=CUSTOM_CAMERA_CSS,
+    js=CUSTOM_CAMERA_JS,
+)
 
 
-@st.fragment(run_every=f"{CAMERA_REFRESH_MS}ms")
-def live_camera_preview():
-    """Refresh the live USB-camera preview without rerunning the whole app."""
-    camera = st.session_state.get("usb_camera")
-    if camera is None or not camera.isOpened():
-        st.warning("The camera is not currently connected.")
-        return
-
-    success, frame = camera.read()
-    if not success or frame is None:
-        st.warning("The camera is connected, but no image frame was received.")
-        return
-
-    # Use the actual returned frame dimensions rather than assuming the
-    # camera accepted the requested 16MP setting.
-    actual_height, actual_width = frame.shape[:2]
-    st.image(
-        display_sized(
-            frame,
-            max_width=CAMERA_PREVIEW_WIDTH,
-            max_height=CAMERA_PREVIEW_HEIGHT
-        ),
-        caption=f"Live camera preview — {actual_width} × {actual_height} pixels",
-        width=CAMERA_PREVIEW_WIDTH
-    )
-    if (actual_width, actual_height) != (CAMERA_REQUESTED_WIDTH, CAMERA_REQUESTED_HEIGHT):
-        st.caption(
-            "The camera is currently providing a different resolution from the "
-            "requested 16MP mode. Check the camera's supported modes/driver if "
-            "full-resolution capture is required."
-        )
-
-    if st.button("Capture photograph", type="primary", key="capture_usb_camera"):
-        # Store the full-resolution BGR frame, not the smaller preview image.
-        st.session_state.captured_camera_image = frame.copy()
-        st.session_state.captured_camera_id = uuid.uuid4().hex[:12]
-        release_usb_camera()
-        st.rerun(scope="app")
-
-
-def make_browser_camera_callback(frame_buffer, frame_lock):
-    """
-    Build a thread-safe callback that stores the latest browser camera frame.
-
-    The camera is opened by the user's browser through WebRTC. The Python
-    server receives the frames; it does not try to access a USB device
-    physically connected to the server.
-    """
-    def video_frame_callback(frame):
-        image = frame.to_ndarray(format="bgr24")
-        with frame_lock:
-            frame_buffer["frame"] = image
-        return frame
-
-    return video_frame_callback
 
 
 # Automatic lightbed detection
@@ -650,6 +825,14 @@ def restore_detected_tool(index):
     st.session_state.rejected_tools = rejected
 
 
+def clear_custom_camera_capture():
+    """Clear the custom camera component's saved photograph before rerendering."""
+    try:
+        st.session_state[CUSTOM_CAMERA_COMPONENT_KEY]["capture"] = None
+    except Exception:
+        pass
+
+
 # Session state
 
 if "processed" not in st.session_state:
@@ -658,23 +841,11 @@ if "processed" not in st.session_state:
 if "upload_id" not in st.session_state:
     st.session_state.upload_id = None
 
-if "usb_camera" not in st.session_state:
-    st.session_state.usb_camera = None
 
-if "captured_camera_image" not in st.session_state:
-    st.session_state.captured_camera_image = None
 
-if "captured_camera_id" not in st.session_state:
-    st.session_state.captured_camera_id = None
 
-if "browser_camera_mode" not in st.session_state:
-    st.session_state.browser_camera_mode = "preview"
 
-if "browser_camera_frame_buffer" not in st.session_state:
-    st.session_state.browser_camera_frame_buffer = {"frame": None}
 
-if "browser_camera_frame_lock" not in st.session_state:
-    st.session_state.browser_camera_frame_lock = threading.Lock()
 
 
 
@@ -696,172 +867,84 @@ current_id = None
 
 if image_source == "Integrated Camera":
     st.caption(
-        "Use the lower-resolution live preview to position the tools. When ready, "
-        "switch to high-resolution capture before taking the photograph."
+        "The live preview runs locally in your browser. Only the captured still "
+        "photograph is sent to the application. This camera does not use WebRTC, "
+        "STUN, TURN or Cloudflare."
     )
 
-    if st.session_state.captured_camera_image is None:
-        camera_frame_buffer = st.session_state.browser_camera_frame_buffer
-        camera_frame_lock = st.session_state.browser_camera_frame_lock
-        camera_mode = st.session_state.browser_camera_mode
+    existing_camera_state = st.session_state.get(CUSTOM_CAMERA_COMPONENT_KEY, {})
+    has_camera_capture = bool(existing_camera_state.get("capture"))
 
-        # TURN is optional for networks that permit direct WebRTC connections.
-        # When Cloudflare credentials are present, streamlit-webrtc automatically
-        # obtains temporary TURN/STUN credentials because rtc_configuration is
-        # deliberately omitted. Otherwise, use two free public STUN servers.
-        webrtc_options = {}
-        if not CLOUDFLARE_TURN_CONFIGURED:
-            webrtc_options["rtc_configuration"] = {
-                "iceServers": [
-                    {"urls": ["stun:stun.l.google.com:19302"]},
-                    {"urls": ["stun:stun.cloudflare.com:3478"]}
-                ]
-            }
+    camera_result = browser_camera_component(
+        key=CUSTOM_CAMERA_COMPONENT_KEY,
+        data={
+            "preview_width": CAMERA_PREVIEW_REQUEST_WIDTH,
+            "preview_height": CAMERA_PREVIEW_REQUEST_HEIGHT,
+            "preview_fps": CAMERA_PREVIEW_FPS,
+            "preview_max_fps": CAMERA_PREVIEW_MAX_FPS,
+            "capture_width": CAMERA_REQUESTED_WIDTH,
+            "capture_height": CAMERA_REQUESTED_HEIGHT,
+            "capture_fps": CAMERA_CAPTURE_FPS,
+            "capture_max_fps": CAMERA_CAPTURE_MAX_FPS,
+            "has_capture": has_camera_capture,
+        },
+        default={"capture": None},
+        on_capture_change=lambda: None,
+    )
 
-        if camera_mode == "preview":
-            st.info(
-                "Live positioning mode. "
-                f"{CAMERA_PREVIEW_FPS} frames per second."
+    camera_capture = getattr(camera_result, "capture", None)
+    if camera_capture and camera_capture.get("data_url"):
+        try:
+            data_url = camera_capture["data_url"]
+            encoded_image = data_url.split(",", 1)[1]
+            image_bytes = base64.b64decode(encoded_image)
+            image_array = np.frombuffer(image_bytes, dtype=np.uint8)
+            original = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
+            if original is None:
+                raise ValueError("The browser photograph could not be decoded.")
+
+            photo_hash = hashlib.sha256(image_bytes).hexdigest()[:16]
+            current_id = f"camera:{photo_hash}"
+            captured_height, captured_width = original.shape[:2]
+            st.success(
+                f"Photograph captured and loaded into Tool Profiling "
+                f"({captured_width} × {captured_height} pixels)."
             )
-            camera_key = "tool_profiling_camera_preview"
-            video_constraints = {
-                "width": {"ideal": CAMERA_PREVIEW_REQUEST_WIDTH},
-                "height": {"ideal": CAMERA_PREVIEW_REQUEST_HEIGHT},
-                "frameRate": {
-                    "ideal": CAMERA_PREVIEW_FPS,
-                    "max": CAMERA_PREVIEW_MAX_FPS
-                }
-            }
-        else:
-            st.info(
-                "High-resolution capture mode: requesting "
-                f"{CAMERA_REQUESTED_WIDTH} × {CAMERA_REQUESTED_HEIGHT} pixels. "
-                "Allow a few seconds for the camera to change modes, then press "
-                "START in the camera panel again."
-            )
-            camera_key = "tool_profiling_camera_high_resolution"
-            video_constraints = {
-                "width": {"ideal": CAMERA_REQUESTED_WIDTH},
-                "height": {"ideal": CAMERA_REQUESTED_HEIGHT},
-                "frameRate": {
-                    "ideal": CAMERA_CAPTURE_FPS,
-                    "max": CAMERA_CAPTURE_MAX_FPS
-                }
-            }
-
-        camera_ctx = webrtc_streamer(
-            key=camera_key,
-            video_frame_callback=make_browser_camera_callback(
-                camera_frame_buffer,
-                camera_frame_lock
-            ),
-            media_stream_constraints={
-                "video": video_constraints,
-                "audio": False
-            },
-            async_processing=False,
-            **webrtc_options
-        )
-
-        with camera_frame_lock:
-            latest_frame = camera_frame_buffer.get("frame")
-            latest_frame_size = (
-                (latest_frame.shape[1], latest_frame.shape[0])
-                if latest_frame is not None else None
-            )
-
-        if camera_ctx.state.playing:
-            st.success("Camera stream is running.")
-            if latest_frame_size:
-                st.caption(
-                    f"Frames currently arriving: {latest_frame_size[0]} × "
-                    f"{latest_frame_size[1]} pixels."
-                )
-            else:
-                st.caption("Waiting for the first camera frame…")
-
-            if camera_mode == "preview":
-                if st.button(
-                    "Prepare high-resolution photograph",
-                    type="primary",
-                    key="prepare_high_resolution_camera"
-                ):
-                    with camera_frame_lock:
-                        camera_frame_buffer["frame"] = None
-                    st.session_state.browser_camera_mode = "capture"
-                    st.rerun()
-            else:
-                if st.button(
-                    "Capture photograph",
-                    type="primary",
-                    key="capture_high_resolution_camera"
-                ):
-                    with camera_frame_lock:
-                        frame = camera_frame_buffer.get("frame")
-                        captured_frame = frame.copy() if frame is not None else None
-
-                    if captured_frame is None:
-                        st.warning(
-                            "The camera has started, but no frame has arrived yet. "
-                            "Wait a moment and try again."
-                        )
-                    else:
-                        st.session_state.captured_camera_image = captured_frame
-                        st.session_state.captured_camera_id = uuid.uuid4().hex[:12]
-                        st.session_state.browser_camera_mode = "preview"
-                        st.rerun()
-
-                if st.button(
-                    "Return to live positioning preview",
-                    key="return_to_camera_preview"
-                ):
-                    with camera_frame_lock:
-                        camera_frame_buffer["frame"] = None
-                    st.session_state.browser_camera_mode = "preview"
-                    st.rerun()
-        else:
-            st.info(
-                "Select **START** in the camera panel. Your browser should ask "
-                "permission to use the camera. If permission was previously "
-                "denied, allow it in the browser's site settings and reload."
-            )
-
-        if not CLOUDFLARE_TURN_CONFIGURED:
             st.caption(
-                "Direct STUN connection is enabled. If the camera is selectable "
-                "but the preview still times out on Streamlit Community Cloud, "
-                "the network may require a TURN relay. Cloudflare's free monthly "
-                "allowance can be configured in Streamlit Secrets; no paid "
-                "subscription is required to start."
+                f"Requested high-resolution capture: {CAMERA_REQUESTED_WIDTH} × "
+                f"{CAMERA_REQUESTED_HEIGHT} pixels. The actual dimensions depend "
+                "on the camera and browser."
+            )
+            if captured_height < 900:
+                st.warning(
+                    "The captured image is below the expected 1080p height. "
+                    "Check the image carefully before relying on small tool details "
+                    "for machining."
+                )
+            elif (captured_width, captured_height) != (
+                CAMERA_REQUESTED_WIDTH, CAMERA_REQUESTED_HEIGHT
+            ):
+                st.info(
+                    "The camera supplied a different resolution from the requested "
+                    "16 MP mode. This is normal if the camera or browser does not "
+                    "support that exact mode."
+                )
+
+            st.button(
+                "Retake photograph",
+                key="retake_custom_camera_photo",
+                on_click=clear_custom_camera_capture
             )
 
+        except Exception as exc:
+            st.error(f"Could not read the camera photograph: {exc}")
+            st.stop()
     else:
-        original = st.session_state.captured_camera_image
-        current_id = f"camera:{st.session_state.captured_camera_id}"
-        captured_height, captured_width = original.shape[:2]
-        st.success(
-            f"Photograph captured and loaded into Tool Profiling "
-            f"({captured_width} × {captured_height} pixels)."
+        st.info(
+            "Select **Start camera**. Allow browser camera access, choose your "
+            "ELP USB camera if more than one camera is listed, position the tools, "
+            "prepare the high-resolution mode and then capture your photograph."
         )
-        if (captured_width, captured_height) != (
-            CAMERA_REQUESTED_WIDTH,
-            CAMERA_REQUESTED_HEIGHT
-        ):
-            st.warning(
-                "The camera did not provide the exact requested "
-                f"{CAMERA_REQUESTED_WIDTH} × {CAMERA_REQUESTED_HEIGHT} resolution. "
-                "It supplied "
-                f"{captured_width} × {captured_height} pixels instead. "
-                "Check the captured image carefully before relying on small "
-                "tool details for machining."
-            )
-        if st.button("Retake photograph"):
-            st.session_state.captured_camera_image = None
-            st.session_state.captured_camera_id = None
-            st.session_state.browser_camera_mode = "preview"
-            with st.session_state.browser_camera_frame_lock:
-                st.session_state.browser_camera_frame_buffer["frame"] = None
-            st.rerun()
 
 else:
     uploaded = st.file_uploader(
