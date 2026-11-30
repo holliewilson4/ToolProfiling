@@ -720,7 +720,7 @@ if image_source == "Integrated Camera":
 
         if camera_mode == "preview":
             st.info(
-                "Live positioning mode: 1280 × 720 requested, up to "
+                "Live positioning mode"
                 f"{CAMERA_PREVIEW_FPS} frames per second."
             )
             camera_key = "tool_profiling_camera_preview"
