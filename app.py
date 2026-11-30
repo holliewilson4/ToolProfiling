@@ -26,8 +26,11 @@ st.caption(
 MIN_CONTOUR_AREA = 2500
 DISPLAY_MAX_WIDTH = 1000
 DISPLAY_MAX_HEIGHT = 650
-UPLOAD_PREVIEW_WIDTH = 560
-UPLOAD_PREVIEW_HEIGHT = 360
+# Show much more of the original camera detail in the selected-image preview.
+# This only changes the on-screen display size; the captured image itself is
+# kept at its original resolution for processing.
+UPLOAD_PREVIEW_WIDTH = 1000
+UPLOAD_PREVIEW_HEIGHT = 750
 LIGHTBED_PREVIEW_WIDTH = 760
 LIGHTBED_PREVIEW_HEIGHT = 560
 
