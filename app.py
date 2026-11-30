@@ -52,6 +52,11 @@ OUTPUT_PIXELS_PER_MM = 3.0
 
 # Image loading and display
 
+def correct_lens_distortion(image):
+    """No pre-calibrated lens file is required; correction is estimated from the lightbed."""
+    return image
+
+
 def read_image(uploaded_file):
     data = np.frombuffer(uploaded_file.getvalue(), np.uint8)
     image = cv2.imdecode(data, cv2.IMREAD_COLOR)
@@ -155,7 +160,7 @@ export default function(component) {
   let busy = false;
 
   const PREVIEW_WIDTH = data?.preview_width || 1280;
-  const PREVIEW_HEIGHT = data?.preview_height || 720;
+  const PREVIEW_HEIGHT = data?.preview_height || 960;
   const PREVIEW_FPS = data?.preview_fps || 15;
   const PREVIEW_MAX_FPS = data?.preview_max_fps || 20;
   const CAPTURE_WIDTH = data?.capture_width || 4656;
@@ -213,9 +218,6 @@ export default function(component) {
       const videoConstraints = {
         width: { ideal: isCapture ? CAPTURE_WIDTH : PREVIEW_WIDTH },
         height: { ideal: isCapture ? CAPTURE_HEIGHT : PREVIEW_HEIGHT },
-        // Keep the live positioning view the same 4:3 shape as the still image.
-        // "ideal" requests this shape without requiring every camera to support it.
-        aspectRatio: { ideal: 4 / 3 },
         frameRate: {
           ideal: isCapture ? CAPTURE_FPS : PREVIEW_FPS,
           max: isCapture ? CAPTURE_MAX_FPS : PREVIEW_MAX_FPS
@@ -234,6 +236,26 @@ export default function(component) {
       await refreshDeviceList();
 
       const track = stream.getVideoTracks()[0];
+      if (isCapture && track.getCapabilities && track.applyConstraints) {
+        const capabilities = track.getCapabilities();
+        const maxWidth = capabilities.width && capabilities.width.max;
+        const maxHeight = capabilities.height && capabilities.height.max;
+        if (maxWidth && maxHeight) {
+          try {
+            await track.applyConstraints({
+              width: { exact: maxWidth },
+              height: { exact: maxHeight },
+              frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
+            });
+          } catch (maximumModeError) {
+            await track.applyConstraints({
+              width: { ideal: maxWidth },
+              height: { ideal: maxHeight },
+              frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
+            });
+          }
+        }
+      }
       const settings = track.getSettings();
       const width = settings.width || video.videoWidth;
       const height = settings.height || video.videoHeight;
@@ -272,12 +294,28 @@ export default function(component) {
     const track = stream.getVideoTracks()[0];
     const deviceId = track.getSettings().deviceId || deviceSelect.value;
     try {
-      await track.applyConstraints({
-        width: { ideal: CAPTURE_WIDTH },
-        height: { ideal: CAPTURE_HEIGHT },
-        aspectRatio: { ideal: 4 / 3 },
-        frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
-      });
+      // Ask the camera for its maximum advertised native dimensions rather
+      // than capping it at a hard-coded 16 MP size or forcing a 4:3 crop.
+      const capabilities = track.getCapabilities ? track.getCapabilities() : {};
+      const maxWidth = capabilities.width && capabilities.width.max
+        ? capabilities.width.max : CAPTURE_WIDTH;
+      const maxHeight = capabilities.height && capabilities.height.max
+        ? capabilities.height.max : CAPTURE_HEIGHT;
+      try {
+        await track.applyConstraints({
+          width: { exact: maxWidth },
+          height: { exact: maxHeight },
+          frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
+        });
+      } catch (maximumModeError) {
+        // Some drivers advertise a range but do not expose its largest
+        // width/height pair as a valid mode. Retry with maximum ideals.
+        await track.applyConstraints({
+          width: { ideal: maxWidth },
+          height: { ideal: maxHeight },
+          frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
+        });
+      }
       currentMode = "capture";
     } catch (error) {
       // Some camera drivers cannot change modes on an active track. Re-open it.
@@ -308,7 +346,7 @@ export default function(component) {
       const context = canvas.getContext("2d", { alpha: false });
       context.drawImage(video, 0, 0, width, height);
       const blob = await new Promise((resolve, reject) => {
-        canvas.toBlob(result => result ? resolve(result) : reject(new Error("Could not encode the camera photograph.")), "image/jpeg", 0.96);
+        canvas.toBlob(result => result ? resolve(result) : reject(new Error("Could not encode the camera photograph.")), "image/jpeg", 0.99);
       });
       const dataUrl = await new Promise((resolve, reject) => {
         const reader = new FileReader();
@@ -518,19 +556,172 @@ def find_bed_corners(image, bed_width_mm, bed_height_mm):
                 # Prefer large candidates with a plausible aspect ratio.
                 score = area_ratio * np.exp(-2.0 * ratio_error)
 
-                candidates.append((score, corners))
+                candidates.append((score, corners, contour))
 
     if not candidates:
         return None
 
     candidates.sort(key=lambda item: item[0], reverse=True)
-    best_score, best_corners = candidates[0]
+    best_score, best_corners, best_contour = candidates[0]
 
     # A very poor match is more likely to be a false detection.
     if best_score < 0.08:
         return None
 
-    return best_corners
+    return best_corners, best_contour
+
+
+def _radially_correct_points(points, image_shape, k1, k2):
+    """Map observed points to an undistorted image using a centred radial model."""
+    height, width = image_shape[:2]
+    cx, cy = width / 2.0, height / 2.0
+    radius_scale = max(width, height) / 2.0
+    delta = np.asarray(points, dtype=np.float64) - np.array([cx, cy])
+    x = delta[:, 0] / radius_scale
+    y = delta[:, 1] / radius_scale
+    r2 = x * x + y * y
+    factor = 1.0 + k1 * r2 + k2 * r2 * r2
+    return np.column_stack((cx + delta[:, 0] * factor,
+                            cy + delta[:, 1] * factor))
+
+
+def _line_fit_error(points):
+    if len(points) < 12:
+        return 1e6
+    pts = np.asarray(points, dtype=np.float32).reshape(-1, 1, 2)
+    vx, vy, x0, y0 = cv2.fitLine(pts, cv2.DIST_L2, 0, 0.01, 0.01).flatten()
+    dx = pts[:, 0, 0] - x0
+    dy = pts[:, 0, 1] - y0
+    residual = np.abs(-vy * dx + vx * dy)
+    # Trim a small number of outliers caused by glare and border markings.
+    cutoff = np.percentile(residual, 85)
+    kept = residual[residual <= cutoff]
+    return float(np.mean(kept * kept)) if len(kept) else 1e6
+
+
+def estimate_lightbed_radial_distortion(contour, corners, image_shape):
+    """Estimate radial lens distortion from the four known-straight lightbed edges.
+
+    This is a constrained plumb-line estimate, not a full intrinsic camera
+    calibration. It uses the image centre as the distortion centre and only
+    accepts a small correction when all four bed edges support it.
+    """
+    height, width = image_shape[:2]
+    points = contour.reshape(-1, 2).astype(np.float64)
+    if len(points) > 900:
+        points = points[np.linspace(0, len(points) - 1, 900).astype(int)]
+
+    # Assign each contour point to its nearest finite side of the detected bed.
+    side_groups = [[] for _ in range(4)]
+    for point in points:
+        distances = []
+        projections = []
+        for i in range(4):
+            a = corners[i].astype(np.float64)
+            b = corners[(i + 1) % 4].astype(np.float64)
+            vector = b - a
+            length_sq = float(np.dot(vector, vector))
+            if length_sq <= 1e-9:
+                distances.append(float('inf'))
+                projections.append(0.0)
+                continue
+            t = float(np.dot(point - a, vector) / length_sq)
+            closest = a + np.clip(t, 0.0, 1.0) * vector
+            distances.append(float(np.linalg.norm(point - closest)))
+            projections.append(t)
+        side = int(np.argmin(distances))
+        if 0.04 < projections[side] < 0.96 and distances[side] < max(width, height) * 0.025:
+            side_groups[side].append(point)
+
+    side_groups = [np.asarray(group, dtype=np.float64) for group in side_groups]
+    if sum(len(group) >= 20 for group in side_groups) < 4:
+        return 0.0, 0.0
+
+    radius_scale = max(width, height) / 2.0
+
+    def objective(k1, k2):
+        total = 0.0
+        for group in side_groups:
+            corrected = _radially_correct_points(group, image_shape, k1, k2)
+            total += _line_fit_error(corrected) / (radius_scale * radius_scale)
+        # Prefer the smallest correction when straightness is effectively equal.
+        return total + 0.00002 * (k1 * k1 + k2 * k2)
+
+    best = (objective(0.0, 0.0), 0.0, 0.0)
+    # Coarse-to-fine search keeps this independent of SciPy and external files.
+    for k1 in np.linspace(-0.35, 0.35, 29):
+        for k2 in np.linspace(-0.20, 0.20, 17):
+            score = objective(float(k1), float(k2))
+            if score < best[0]:
+                best = (score, float(k1), float(k2))
+
+    _, best_k1, best_k2 = best
+    for span1, span2, count in ((0.04, 0.025, 17), (0.01, 0.008, 13)):
+        for k1 in np.linspace(best_k1 - span1, best_k1 + span1, count):
+            for k2 in np.linspace(best_k2 - span2, best_k2 + span2, count):
+                score = objective(float(k1), float(k2))
+                if score < best[0]:
+                    best = (score, float(k1), float(k2))
+        _, best_k1, best_k2 = best
+
+    # Reject implausibly large estimates; they usually indicate that the
+    # selected contour was not the lightbed border.
+    if abs(best_k1) > 0.25 or abs(best_k2) > 0.15:
+        return 0.0, 0.0
+
+    # Require a meaningful reduction in edge curvature before applying it.
+    uncorrected = objective(0.0, 0.0)
+    corrected = objective(best_k1, best_k2)
+    if uncorrected <= 1e-10 or corrected > uncorrected * 0.92:
+        return 0.0, 0.0
+    return best_k1, best_k2
+
+
+def undistort_from_lightbed(image, k1, k2):
+    """Apply the inverse radial mapping estimated from the lightbed boundary."""
+    if abs(k1) < 1e-7 and abs(k2) < 1e-7:
+        return image
+    height, width = image.shape[:2]
+    cx, cy = width / 2.0, height / 2.0
+    radius_scale = max(width, height) / 2.0
+    yy, xx = np.indices((height, width), dtype=np.float32)
+    xu = (xx - cx) / radius_scale
+    yu = (yy - cy) / radius_scale
+    ru = np.sqrt(xu * xu + yu * yu)
+
+    # Solve ru = rd * (1 + k1*rd^2 + k2*rd^4) for each output pixel.
+    rd = ru.copy()
+    for _ in range(8):
+        rd2 = rd * rd
+        f = rd * (1.0 + k1 * rd2 + k2 * rd2 * rd2) - ru
+        derivative = 1.0 + 3.0 * k1 * rd2 + 5.0 * k2 * rd2 * rd2
+        rd -= f / np.maximum(derivative, 1e-6)
+    ratio = np.ones_like(ru)
+    nonzero = ru > 1e-8
+    ratio[nonzero] = rd[nonzero] / ru[nonzero]
+    map_x = (cx + (xx - cx) * ratio).astype(np.float32)
+    map_y = (cy + (yy - cy) * ratio).astype(np.float32)
+    return cv2.remap(image, map_x, map_y, cv2.INTER_CUBIC,
+                     borderMode=cv2.BORDER_REPLICATE)
+
+
+def auto_correct_lightbed_distortion(image, bed_width_mm, bed_height_mm):
+    """Estimate and correct lens curvature from the lightbed, then redetect it."""
+    detected = find_bed_corners(image, bed_width_mm, bed_height_mm)
+    if detected is None:
+        return image, None, (0.0, 0.0)
+    initial_corners, bed_contour = detected
+    k1, k2 = estimate_lightbed_radial_distortion(
+        bed_contour, initial_corners, image.shape
+    )
+    corrected_image = undistort_from_lightbed(image, k1, k2)
+    corrected_detection = find_bed_corners(
+        corrected_image, bed_width_mm, bed_height_mm
+    )
+    if corrected_detection is None:
+        return image, initial_corners, (0.0, 0.0)
+    corrected_corners, _ = corrected_detection
+    return corrected_image, corrected_corners, (k1, k2)
 
 
 def crop_and_calibrate(image, corners, bed_width_mm, bed_height_mm):
@@ -995,6 +1186,7 @@ if image_source == "Integrated Camera":
             original = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
             if original is None:
                 raise ValueError("The image could not be decoded.")
+            # Lens distortion is estimated automatically from the lightbed during detection.
 
             photo_hash = hashlib.sha256(image_bytes).hexdigest()[:16]
             current_id = f"camera:{photo_hash}"
@@ -1003,13 +1195,6 @@ if image_source == "Integrated Camera":
                 f"Image captured "
                 f"({captured_width} × {captured_height} pixels)."
             )
-            if (captured_width, captured_height) != (
-                CAMERA_REQUESTED_WIDTH, CAMERA_REQUESTED_HEIGHT
-            ):
-                st.info(
-                    "The camera supplied a different resolution from the requested "
-                    "16 MP mode."
-                )
 
             st.button(
                 "Retake image",
@@ -1044,9 +1229,12 @@ if original is not None:
         st.session_state.pop("rejected_tools", None)
 
     st.write("Selected Image")
+    display_original = original
+    if st.session_state.processed and st.session_state.processed.get("upload_id") == current_id:
+        display_original = st.session_state.processed.get("lens_corrected_image", original)
     st.image(
         display_sized(
-            original,
+            display_original,
             max_width=UPLOAD_PREVIEW_WIDTH,
             max_height=UPLOAD_PREVIEW_HEIGHT
         ),
@@ -1088,7 +1276,7 @@ if original is not None:
     if st.button("Detect lightbed and calibrate", type="primary"):
         with st.spinner("Locating the lightbed and correcting the photograph..."):
             try:
-                corners = find_bed_corners(
+                lens_corrected_image, corners, distortion = auto_correct_lightbed_distortion(
                     original,
                     bed_width_mm,
                     bed_height_mm
@@ -1102,7 +1290,7 @@ if original is not None:
                     )
                 else:
                     corrected, scale = crop_and_calibrate(
-                        original,
+                        lens_corrected_image,
                         corners,
                         bed_width_mm,
                         bed_height_mm
@@ -1111,6 +1299,8 @@ if original is not None:
                     st.session_state.processed = {
                         "corrected": corrected,
                         "corners": corners,
+                        "lens_corrected_image": lens_corrected_image,
+                        "distortion": distortion,
                         "scale": scale,
                         "bed_width_mm": bed_width_mm,
                         "bed_height_mm": bed_height_mm,
@@ -1135,7 +1325,7 @@ if original is not None:
 
         st.write("Lightbed detection (greyscale, with approximately 10 mm of background around the bed)")
         detection_preview = draw_bed_detection(
-            original,
+            result.get("lens_corrected_image", original),
             result["corners"],
             result["bed_width_mm"],
             result["bed_height_mm"]
