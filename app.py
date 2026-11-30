@@ -242,24 +242,47 @@ export default function(component) {
     if (!stream || video.readyState < 2 || busy) return;
     busy = true;
     captureButton.disabled = true;
-    setStatus("Capturing photograph…");
+    setStatus("Switching camera to its highest available capture resolution…");
+
+    let captureStream = null;
+    let captureFailed = false;
+    let captureErrorMessage = "";
     try {
-      const track = stream.getVideoTracks()[0];
+      const previewTrack = stream.getVideoTracks()[0];
+      const deviceId = previewTrack.getSettings().deviceId;
       let blob = null;
       let width = 0;
       let height = 0;
 
-      // Use the camera's still-photo capability without changing the live preview.
+      // Keep the positioning preview at 1280 × 960, but open a separate,
+      // temporary stream for the photograph at the camera's highest mode.
+      // 8000 × 6000 is an ideal request, not a forced resolution: the browser
+      // selects the highest mode the connected camera actually supports.
+      stopTracks();
+      const highResConstraints = {
+        width: { ideal: 8000 },
+        height: { ideal: 6000 },
+        frameRate: { ideal: 5, max: 15 }
+      };
+      if (deviceId) highResConstraints.deviceId = { exact: deviceId };
+
+      captureStream = await navigator.mediaDevices.getUserMedia({
+        video: highResConstraints,
+        audio: false
+      });
+      const captureTrack = captureStream.getVideoTracks()[0];
+
+      // Prefer a native still photograph where the browser/camera supports it.
       if (typeof window.ImageCapture === "function") {
         try {
-          const imageCapture = new ImageCapture(track);
+          const imageCapture = new ImageCapture(captureTrack);
           let photoSettings = {};
           try {
             const capabilities = await imageCapture.getPhotoCapabilities();
             if (capabilities.imageWidth?.max) photoSettings.imageWidth = capabilities.imageWidth.max;
             if (capabilities.imageHeight?.max) photoSettings.imageHeight = capabilities.imageHeight.max;
           } catch (capabilityError) {
-            // Some browsers expose takePhoto but not photo capabilities.
+            // Continue with the high-resolution video frame if unavailable.
           }
           blob = await imageCapture.takePhoto(photoSettings);
           const bitmap = await createImageBitmap(blob);
@@ -267,20 +290,32 @@ export default function(component) {
           height = bitmap.height;
           bitmap.close();
         } catch (photoError) {
-          // Fall back to the full-size live video frame if still-photo capture is unsupported.
           blob = null;
         }
       }
 
+      // Fallback is now a frame from the temporary high-resolution stream,
+      // never the 1280 × 960 positioning preview.
       if (!blob) {
-        width = video.videoWidth;
-        height = video.videoHeight;
-        if (!width || !height) throw new Error("The camera has not produced a usable frame yet.");
+        const settings = captureTrack.getSettings();
+        const captureVideo = document.createElement("video");
+        captureVideo.autoplay = true;
+        captureVideo.playsInline = true;
+        captureVideo.muted = true;
+        captureVideo.srcObject = captureStream;
+        await captureVideo.play();
+        await new Promise(resolve => {
+          if (captureVideo.readyState >= 2) resolve();
+          else captureVideo.onloadeddata = () => resolve();
+        });
+        width = captureVideo.videoWidth || settings.width || 0;
+        height = captureVideo.videoHeight || settings.height || 0;
+        if (!width || !height) throw new Error("The camera did not provide a usable high-resolution frame.");
         const canvas = document.createElement("canvas");
         canvas.width = width;
         canvas.height = height;
         const context = canvas.getContext("2d", { alpha: false });
-        context.drawImage(video, 0, 0, width, height);
+        context.drawImage(captureVideo, 0, 0, width, height);
         blob = await new Promise((resolve, reject) => {
           canvas.toBlob(
             result => result ? resolve(result) : reject(new Error("Could not encode the camera photograph.")),
@@ -288,6 +323,7 @@ export default function(component) {
             0.99
           );
         });
+        captureVideo.srcObject = null;
       }
 
       const dataUrl = await new Promise((resolve, reject) => {
@@ -303,12 +339,18 @@ export default function(component) {
         file_size: blob.size,
         captured_at: new Date().toISOString()
       });
-      stopTracks();
     } catch (error) {
-      setStatus(error?.message || String(error), true);
-      captureButton.disabled = false;
+      captureFailed = true;
+      captureErrorMessage = error?.message || String(error);
+      setStatus(`High-resolution capture failed: ${captureErrorMessage}. Restart the camera and try again.`, true);
     } finally {
+      if (captureStream) captureStream.getTracks().forEach(track => track.stop());
       busy = false;
+      if (captureFailed) {
+        startButton.disabled = false;
+        captureButton.disabled = true;
+        stopButton.disabled = true;
+      }
     }
   }
 
