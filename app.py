@@ -36,7 +36,7 @@ LIGHTBED_PREVIEW_HEIGHT = 560
 # Live positioning happens locally in the browser. A high-resolution still
 # image is transferred to Python only after the user presses Capture.
 CAMERA_PREVIEW_REQUEST_WIDTH = 1280
-CAMERA_PREVIEW_REQUEST_HEIGHT = 720
+CAMERA_PREVIEW_REQUEST_HEIGHT = 960
 CAMERA_PREVIEW_FPS = 15
 CAMERA_PREVIEW_MAX_FPS = 20
 CAMERA_REQUESTED_WIDTH = 4656
@@ -100,7 +100,7 @@ CUSTOM_CAMERA_HTML = """
     <video id="tp-camera-video" autoplay playsinline muted></video>
     <div id="tp-camera-placeholder">Waiting on Camera Connection...</div>
   </div>
-  <div class="tp-camera-help">The preview uses a lower resolution. Select “Prepare high-resolution image” before capturing. The camera's actual supported resolution will be reported after capture.</div>
+  <div class="tp-camera-help">The live preview uses a lower-resolution 4:3 view to match the captured photograph, helping you position the full lightbed accurately. Select “Prepare high-resolution image” before capturing.</div>
 </div>
 """
 
@@ -113,8 +113,8 @@ CUSTOM_CAMERA_CSS = """
 .tp-camera-controls button:disabled { opacity: 0.45; cursor: not-allowed; }
 .tp-camera-controls button#tp-camera-capture { background: var(--st-primary-color, #ff4b4b); border-color: var(--st-primary-color, #ff4b4b); color: white; font-weight: 600; }
 .tp-camera-controls button#tp-camera-start { background: var(--st-primary-color, #ff4b4b); border-color: var(--st-primary-color, #ff4b4b); color: white; font-weight: 600; }
-.tp-camera-video-wrap { position: relative; width: 100%; max-width: 760px; min-height: 180px; background: #111; border-radius: 9px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
-#tp-camera-video { display: block; width: 100%; max-height: 520px; object-fit: contain; background: #111; }
+.tp-camera-video-wrap { position: relative; width: 100%; max-width: 760px; aspect-ratio: 4 / 3; background: #111; border-radius: 9px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+#tp-camera-video { display: block; width: 100%; height: 100%; object-fit: contain; background: #111; }
 #tp-camera-placeholder { position: absolute; color: #eee; padding: 20px; text-align: center; }
 #tp-camera-status { margin-top: 9px; font-size: 0.9rem; font-weight: 600; }
 .tp-camera-help { margin-top: 5px; font-size: 0.8rem; color: var(--st-text-color); opacity: 0.75; }
@@ -213,6 +213,9 @@ export default function(component) {
       const videoConstraints = {
         width: { ideal: isCapture ? CAPTURE_WIDTH : PREVIEW_WIDTH },
         height: { ideal: isCapture ? CAPTURE_HEIGHT : PREVIEW_HEIGHT },
+        // Keep the live positioning view the same 4:3 shape as the still image.
+        // "ideal" requests this shape without requiring every camera to support it.
+        aspectRatio: { ideal: 4 / 3 },
         frameRate: {
           ideal: isCapture ? CAPTURE_FPS : PREVIEW_FPS,
           max: isCapture ? CAPTURE_MAX_FPS : PREVIEW_MAX_FPS
@@ -272,6 +275,7 @@ export default function(component) {
       await track.applyConstraints({
         width: { ideal: CAPTURE_WIDTH },
         height: { ideal: CAPTURE_HEIGHT },
+        aspectRatio: { ideal: 4 / 3 },
         frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
       });
       currentMode = "capture";
