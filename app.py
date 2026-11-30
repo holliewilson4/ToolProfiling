@@ -42,10 +42,6 @@ CAMERA_PREVIEW_REQUEST_WIDTH = 1280
 CAMERA_PREVIEW_REQUEST_HEIGHT = 960
 CAMERA_PREVIEW_FPS = 15
 CAMERA_PREVIEW_MAX_FPS = 20
-CAMERA_REQUESTED_WIDTH = 4656
-CAMERA_REQUESTED_HEIGHT = 3496
-CAMERA_CAPTURE_FPS = 10
-CAMERA_CAPTURE_MAX_FPS = 12
 CUSTOM_CAMERA_COMPONENT_KEY = "tool_profiling_custom_browser_camera"
 
 # The corrected image is generated at this resolution.
@@ -98,9 +94,8 @@ CUSTOM_CAMERA_HTML = """
     <label for="tp-camera-device">Camera</label>
     <button id="tp-camera-start" type="button">Start camera</button>
     <select id="tp-camera-device">
-      <option value="">Default camera </option>
+      <option value="">Default camera</option>
     </select>
-    <button id="tp-camera-highres" type="button" disabled>Prepare high-resolution image</button>
     <button id="tp-camera-capture" type="button" disabled>Capture image</button>
     <button id="tp-camera-stop" type="button" disabled>Stop camera</button>
   </div>
@@ -108,7 +103,7 @@ CUSTOM_CAMERA_HTML = """
     <video id="tp-camera-video" autoplay playsinline muted></video>
     <div id="tp-camera-placeholder">Waiting on Camera Connection...</div>
   </div>
-  <div class="tp-camera-help">Position the lightbed using the live preview, then prepare and capture a still photograph without changing the live preview.</div>
+  <div class="tp-camera-help">Position the lightbed using the live preview, then capture your photograph.</div>
 </div>
 """
 
@@ -134,44 +129,29 @@ export default function(component) {
   const video = parentElement.querySelector("#tp-camera-video");
   const deviceSelect = parentElement.querySelector("#tp-camera-device");
   const startButton = parentElement.querySelector("#tp-camera-start");
-  const highResButton = parentElement.querySelector("#tp-camera-highres");
   const captureButton = parentElement.querySelector("#tp-camera-capture");
   const stopButton = parentElement.querySelector("#tp-camera-stop");
-  // The status element was removed from the HTML, so reuse the existing help text instead.
-  const status = parentElement.querySelector("#tp-camera-status") || parentElement.querySelector(".tp-camera-help");
+  const status = parentElement.querySelector(".tp-camera-help");
   const placeholder = parentElement.querySelector("#tp-camera-placeholder");
-  // There is no separate captured-message element in the camera HTML.
-  // Reuse the existing help text so the captured state does not dereference null.
-  const capturedMessage = parentElement.querySelector("#tp-camera-captured-message")
-    || parentElement.querySelector(".tp-camera-help");
 
   if (data?.has_capture) {
     const controls = parentElement.querySelector(".tp-camera-controls");
     const videoWrap = parentElement.querySelector(".tp-camera-video-wrap");
     if (controls) controls.style.display = "none";
     if (videoWrap) videoWrap.style.display = "none";
-    if (capturedMessage) {
-      capturedMessage.textContent = "Image captured. Use Retake image below if you want to take another photograph.";
-      capturedMessage.style.display = "block";
-    }
+    if (status) status.textContent = "Image captured. Use Retake image below if you want to take another photograph.";
     return () => {};
   }
 
   let stream = null;
-  let currentMode = "preview";
-  let active = true;
   let busy = false;
-
   const PREVIEW_WIDTH = data?.preview_width || 1280;
   const PREVIEW_HEIGHT = data?.preview_height || 960;
   const PREVIEW_FPS = data?.preview_fps || 15;
   const PREVIEW_MAX_FPS = data?.preview_max_fps || 20;
-  const CAPTURE_WIDTH = data?.capture_width || 4656;
-  const CAPTURE_HEIGHT = data?.capture_height || 3496;
-  const CAPTURE_FPS = data?.capture_fps || 10;
-  const CAPTURE_MAX_FPS = data?.capture_max_fps || 12;
 
   function setStatus(message, isError = false) {
+    if (!status) return;
     status.textContent = message;
     status.style.color = isError ? "#d9534f" : "var(--st-text-color)";
   }
@@ -185,11 +165,11 @@ export default function(component) {
   }
 
   async function refreshDeviceList() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    if (!navigator.mediaDevices?.enumerateDevices) return;
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
       const cameras = devices.filter(device => device.kind === "videoinput");
-      const selected = stream && stream.getVideoTracks().length
+      const selected = stream?.getVideoTracks().length
         ? stream.getVideoTracks()[0].getSettings().deviceId
         : deviceSelect.value;
       deviceSelect.innerHTML = "";
@@ -207,24 +187,18 @@ export default function(component) {
     }
   }
 
-  async function startCamera(mode = "preview", preferredDeviceId = "") {
+  async function startCamera(preferredDeviceId = "") {
     if (busy) return;
     busy = true;
     startButton.disabled = true;
-    highResButton.disabled = true;
     captureButton.disabled = true;
     setStatus("Requesting camera permission…");
-
     try {
       stopTracks();
-      const isCapture = mode === "capture";
       const videoConstraints = {
-        width: { ideal: isCapture ? CAPTURE_WIDTH : PREVIEW_WIDTH },
-        height: { ideal: isCapture ? CAPTURE_HEIGHT : PREVIEW_HEIGHT },
-        frameRate: {
-          ideal: isCapture ? CAPTURE_FPS : PREVIEW_FPS,
-          max: isCapture ? CAPTURE_MAX_FPS : PREVIEW_MAX_FPS
-        }
+        width: { ideal: PREVIEW_WIDTH },
+        height: { ideal: PREVIEW_HEIGHT },
+        frameRate: { ideal: PREVIEW_FPS, max: PREVIEW_MAX_FPS }
       };
       if (preferredDeviceId) videoConstraints.deviceId = { exact: preferredDeviceId };
 
@@ -234,69 +208,34 @@ export default function(component) {
       });
       video.srcObject = stream;
       await video.play();
-      currentMode = mode;
       placeholder.style.display = "none";
       await refreshDeviceList();
 
-      const track = stream.getVideoTracks()[0];
-      if (isCapture && track.getCapabilities && track.applyConstraints) {
-        const capabilities = track.getCapabilities();
-        const maxWidth = capabilities.width && capabilities.width.max;
-        const maxHeight = capabilities.height && capabilities.height.max;
-        if (maxWidth && maxHeight) {
-          try {
-            await track.applyConstraints({
-              width: { exact: maxWidth },
-              height: { exact: maxHeight },
-              frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
-            });
-          } catch (maximumModeError) {
-            await track.applyConstraints({
-              width: { ideal: maxWidth },
-              height: { ideal: maxHeight },
-              frameRate: { ideal: CAPTURE_FPS, max: CAPTURE_MAX_FPS }
-            });
-          }
-        }
-      }
-      const settings = track.getSettings();
+      const settings = stream.getVideoTracks()[0].getSettings();
       const width = settings.width || video.videoWidth;
       const height = settings.height || video.videoHeight;
-      setStatus(`Camera running — ${width} × ${height} pixels (${currentMode === "preview" ? "positioning preview" : "high-resolution mode"}).`);
-      highResButton.disabled = currentMode === "capture";
-      captureButton.disabled = currentMode !== "capture";
+      setStatus(`Camera running — ${width} × ${height} pixels. Position the lightbed and capture when ready.`);
+      captureButton.disabled = false;
       stopButton.disabled = false;
       startButton.textContent = "Restart camera";
     } catch (error) {
       stopTracks();
       placeholder.style.display = "block";
-      let message = error && error.message ? error.message : String(error);
-      if (error && error.name === "NotAllowedError") {
+      let message = error?.message || String(error);
+      if (error?.name === "NotAllowedError") {
         message = "Camera permission was denied. Allow camera access in your browser's site settings and try again.";
-      } else if (error && error.name === "NotFoundError") {
+      } else if (error?.name === "NotFoundError") {
         message = "No camera was found. Check that the USB camera is connected.";
-      } else if (error && error.name === "NotReadableError") {
+      } else if (error?.name === "NotReadableError") {
         message = "The camera may already be in use by another application. Close other camera apps and try again.";
       }
       setStatus(message, true);
       startButton.disabled = false;
-      highResButton.disabled = true;
       captureButton.disabled = true;
       stopButton.disabled = true;
     } finally {
       busy = false;
     }
-  }
-
-  async function switchToHighResolution() {
-    // Keep the live camera in its sharper positioning mode. Changing the
-    // video track to a high-resolution mode can make many webcams soften
-    // the image or change their exposure/sharpening. The still-photo API
-    // is used at capture time instead, where the camera supports it.
-    if (!stream || busy) return;
-    highResButton.disabled = true;
-    captureButton.disabled = false;
-    setStatus("Ready to capture. The live preview has been left unchanged.");
   }
 
   async function capturePhotograph() {
@@ -310,20 +249,25 @@ export default function(component) {
       let width = 0;
       let height = 0;
 
-      // Prefer a genuine camera still photograph. This avoids switching the
-      // live video stream into a softer high-resolution video mode and avoids
-      // enlarging a video frame through a canvas.
+      // Use the camera's still-photo capability without changing the live preview.
       if (typeof window.ImageCapture === "function") {
         try {
           const imageCapture = new ImageCapture(track);
-          blob = await imageCapture.takePhoto();
+          let photoSettings = {};
+          try {
+            const capabilities = await imageCapture.getPhotoCapabilities();
+            if (capabilities.imageWidth?.max) photoSettings.imageWidth = capabilities.imageWidth.max;
+            if (capabilities.imageHeight?.max) photoSettings.imageHeight = capabilities.imageHeight.max;
+          } catch (capabilityError) {
+            // Some browsers expose takePhoto but not photo capabilities.
+          }
+          blob = await imageCapture.takePhoto(photoSettings);
           const bitmap = await createImageBitmap(blob);
           width = bitmap.width;
           height = bitmap.height;
           bitmap.close();
         } catch (photoError) {
-          // Fall back to the current live frame if this camera/browser does
-          // not support still capture. The live stream remains untouched.
+          // Fall back to the full-size live video frame if still-photo capture is unsupported.
           blob = null;
         }
       }
@@ -338,7 +282,11 @@ export default function(component) {
         const context = canvas.getContext("2d", { alpha: false });
         context.drawImage(video, 0, 0, width, height);
         blob = await new Promise((resolve, reject) => {
-          canvas.toBlob(result => result ? resolve(result) : reject(new Error("Could not encode the camera photograph.")), "image/jpeg", 0.99);
+          canvas.toBlob(
+            result => result ? resolve(result) : reject(new Error("Could not encode the camera photograph.")),
+            "image/jpeg",
+            0.99
+          );
         });
       }
 
@@ -356,12 +304,8 @@ export default function(component) {
         captured_at: new Date().toISOString()
       });
       stopTracks();
-      startButton.disabled = false;
-      highResButton.disabled = true;
-      captureButton.disabled = true;
-      stopButton.disabled = true;
     } catch (error) {
-      setStatus(error.message || String(error), true);
+      setStatus(error?.message || String(error), true);
       captureButton.disabled = false;
     } finally {
       busy = false;
@@ -370,38 +314,32 @@ export default function(component) {
 
   function stopCamera() {
     stopTracks();
-    currentMode = "preview";
     placeholder.style.display = "block";
     setStatus("Camera stopped.");
     startButton.disabled = false;
-    highResButton.disabled = true;
     captureButton.disabled = true;
     stopButton.disabled = true;
   }
 
-  const onStartClick = () => startCamera("preview", deviceSelect.value);
-  const onHighResClick = () => switchToHighResolution();
+  const onStartClick = () => startCamera(deviceSelect.value);
   const onCaptureClick = () => capturePhotograph();
   const onStopClick = () => stopCamera();
   const onDeviceChange = () => {
-    if (stream) startCamera(currentMode, deviceSelect.value);
+    if (stream) startCamera(deviceSelect.value);
   };
   startButton.addEventListener("click", onStartClick);
-  highResButton.addEventListener("click", onHighResClick);
   captureButton.addEventListener("click", onCaptureClick);
   stopButton.addEventListener("click", onStopClick);
   deviceSelect.addEventListener("change", onDeviceChange);
 
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+  if (!navigator.mediaDevices?.getUserMedia) {
     setStatus("This browser does not support camera access. Use a recent version of Chrome or Edge over HTTPS.", true);
     startButton.disabled = true;
   }
 
   return () => {
-    active = false;
     stopTracks();
     startButton.removeEventListener("click", onStartClick);
-    highResButton.removeEventListener("click", onHighResClick);
     captureButton.removeEventListener("click", onCaptureClick);
     stopButton.removeEventListener("click", onStopClick);
     deviceSelect.removeEventListener("change", onDeviceChange);
@@ -1160,10 +1098,6 @@ if image_source == "Integrated Camera":
             "preview_height": CAMERA_PREVIEW_REQUEST_HEIGHT,
             "preview_fps": CAMERA_PREVIEW_FPS,
             "preview_max_fps": CAMERA_PREVIEW_MAX_FPS,
-            "capture_width": CAMERA_REQUESTED_WIDTH,
-            "capture_height": CAMERA_REQUESTED_HEIGHT,
-            "capture_fps": CAMERA_CAPTURE_FPS,
-            "capture_max_fps": CAMERA_CAPTURE_MAX_FPS,
             "has_capture": has_camera_capture,
         },
         default={"capture": None},
