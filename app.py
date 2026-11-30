@@ -929,11 +929,6 @@ if image_source == "Integrated Camera":
         except Exception as exc:
             st.error(f"Could not read the camera image: {exc}")
             st.stop()
-    else:
-        st.info(
-            "Select **Start camera** to begin image capture. "
-            "Select the image capturing device and arrage the tools before capture."
-        )
 
 else:
     uploaded = st.file_uploader(
