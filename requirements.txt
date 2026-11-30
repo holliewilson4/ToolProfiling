@@ -6,3 +6,4 @@ scipy>=1.11
 Pillow>=10
 streamlit-image-coordinates>=0.2.1
 streamlit-webrtc==0.79.1
+cadquery
