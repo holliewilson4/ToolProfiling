@@ -1024,12 +1024,25 @@ def make_tool_preview(image, original_contour, offset_contour):
 
 @st.dialog("Tool preview", width="large")
 def show_tool_preview(title, image):
+    # Fit the preview to the browser window so the pop-up never needs scrolling.
+    st.markdown(
+        """
+        <style>
+        div[role="dialog"] img {
+            max-height: 62vh;
+            width: auto !important;
+            max-width: 100% !important;
+            object-fit: contain;
+            display: block;
+            margin: 0 auto;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True
+    )
     st.markdown(f"**Preview — {title}**")
     st.caption("Green: detected tool boundary. Red: smoothed offset boundary.")
-    st.image(
-        display_sized(image, max_width=900, max_height=650),
-        width=900
-    )
+    st.image(display_sized(image, max_width=1600, max_height=1200))
 
 
 def annotate_image(corrected, contours, names):
