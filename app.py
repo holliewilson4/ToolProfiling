@@ -1411,7 +1411,7 @@ if original is not None:
                             "Outline offset (mm)",
                             min_value=0.0,
                             max_value=20.0,
-                            value=1.5,
+                            value=3.0,
                             step=0.1,
                             format="%.1f",
                             key=f"tool_offset_{current_id}_{index}"
