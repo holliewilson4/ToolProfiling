@@ -961,26 +961,42 @@ def make_zip(contours, names, scale):
 
 
 
-def smooth_contour(contour, passes=2):
+def smooth_contour(contour, sigma=7.0, spacing=1.0):
     """
-    Gently smooth the closed, offset contour to reduce pixel stair-stepping
-    and abrupt joins before DXF export. The small weighted filter preserves
-    the overall profile while softening local corners.
+    Smooth a closed contour for CNC machining. The outline is resampled at
+    even spacing (pixels) and filtered with a circular Gaussian along its
+    length (sigma in pixels), which rounds both convex and concave corners.
     """
-    points = np.asarray(contour, dtype=np.float32).reshape(-1, 2)
+    points = np.asarray(contour, dtype=np.float64).reshape(-1, 2)
     if len(points) < 6:
         return np.asarray(contour, dtype=np.float32).copy()
 
-    smoothed = points.copy()
-    for _ in range(passes):
-        smoothed = (
-            0.12 * np.roll(smoothed, 1, axis=0)
-            + 0.76 * smoothed
-            + 0.12 * np.roll(smoothed, -1, axis=0)
-        )
+    closed = np.vstack((points, points[:1]))
+    segment = np.linalg.norm(np.diff(closed, axis=0), axis=1)
+    cumulative = np.concatenate(([0.0], np.cumsum(segment)))
+    total = cumulative[-1]
+    count = int(total / spacing)
+    if count < 24:
+        return np.asarray(contour, dtype=np.float32).copy()
 
-    closed = smoothed.reshape(-1, 1, 2)
-    simplified = cv2.approxPolyDP(closed, 0.15, True)
+    s = np.linspace(0.0, total, count, endpoint=False)
+    x = np.interp(s, cumulative, closed[:, 0])
+    y = np.interp(s, cumulative, closed[:, 1])
+
+    sigma_samples = sigma / (total / count)
+    radius = min(int(np.ceil(3 * sigma_samples)), count // 2 - 1)
+    offsets = np.arange(-radius, radius + 1)
+    kernel = np.exp(-0.5 * (offsets / sigma_samples) ** 2)
+    kernel /= kernel.sum()
+
+    def circular_filter(values):
+        padded = np.pad(values, radius, mode="wrap")
+        return np.convolve(padded, kernel, mode="valid")
+
+    smoothed = np.column_stack((circular_filter(x), circular_filter(y)))
+    simplified = cv2.approxPolyDP(
+        smoothed.astype(np.float32).reshape(-1, 1, 2), 0.2, True
+    )
     return simplified.astype(np.float32)
 
 
@@ -1004,6 +1020,16 @@ def make_tool_preview(image, original_contour, offset_contour):
     cv2.drawContours(crop, [offset - np.array([[[x0, y0]]])],
                      -1, (0, 0, 255), 2, cv2.LINE_AA)
     return crop
+
+
+@st.dialog("Tool preview", width="large")
+def show_tool_preview(title, image):
+    st.markdown(f"**Preview — {title}**")
+    st.caption("Green: detected tool boundary. Red: smoothed offset boundary.")
+    st.image(
+        display_sized(image, max_width=900, max_height=650),
+        width=900
+    )
 
 
 def annotate_image(corrected, contours, names):
@@ -1161,6 +1187,7 @@ if original is not None:
         st.session_state.pop("names_for", None)
         st.session_state.pop("rejected_tools", None)
         st.session_state.pop("preview_tool_index", None)
+        st.session_state.pop("open_preview_index", None)
 
     st.write("Selected Image")
     display_original = original
@@ -1421,10 +1448,7 @@ if original is not None:
                             "Preview",
                             key=f"tool_preview_{current_id}_{index}"
                         ):
-                            current_preview = st.session_state.get("preview_tool_index")
-                            st.session_state.preview_tool_index = (
-                                None if current_preview == index else index
-                            )
+                            st.session_state.open_preview_index = index
                     with reject_col:
                         st.button(
                             "Reject",
@@ -1468,22 +1492,17 @@ if original is not None:
                     for contour, offset_mm in zip(kept_contours, offsets_mm)
                 ]
 
-                # Show the selected tool enlarged, with original and offset
-                # boundaries overlaid for a direct clearance comparison.
-                preview_index = st.session_state.get("preview_tool_index")
+                # Open the selected tool's preview in a pop-up. The flag is
+                # consumed so the dialog does not reopen on later reruns.
+                preview_index = st.session_state.pop("open_preview_index", None)
                 if preview_index in kept_indices:
                     preview_position = kept_indices.index(preview_index)
-                    st.markdown(f"**Preview — {names[preview_position]}**")
-                    st.caption("Green: detected tool boundary. Red: smoothed offset boundary.")
                     tool_preview = make_tool_preview(
                         corrected,
                         kept_contours[preview_position],
                         adjusted_contours[preview_position]
                     )
-                    st.image(
-                        display_sized(tool_preview, max_width=900, max_height=650),
-                        width=900
-                    )
+                    show_tool_preview(names[preview_position], tool_preview)
 
                 # This is the final named preview and is also the image downloaded.
                 preview = annotate_image(corrected, adjusted_contours, names)
