@@ -961,43 +961,84 @@ def make_zip(contours, names, scale):
 
 
 
-def smooth_contour(contour, sigma=7.0, spacing=1.0):
+def smooth_contour(contour, scale_mm_per_pixel, close_mm=2.0, sigma_mm=1.5):
     """
-    Smooth a closed contour for CNC machining. The outline is resampled at
-    even spacing (pixels) and filtered with a circular Gaussian along its
-    length (sigma in pixels), which rounds both convex and concave corners.
+    Smooth an offset outline for CNC machining WITHOUT ever moving it inwards.
+
+    The outline is filled as a supersampled mask, then:
+      1. A morphological closing rounds concave corners. Closing can only
+         add material, so the shape never shrinks.
+      2. A Gaussian blur is thresholded to round the remaining small
+         bumps and jagged points. The threshold is chosen low enough that
+         the smoothed shape still contains the whole closed shape.
+      3. The result is united with the closed shape, which guarantees that
+         every point of the incoming outline lies inside the output.
     """
-    points = np.asarray(contour, dtype=np.float64).reshape(-1, 2)
-    if len(points) < 6:
-        return np.asarray(contour, dtype=np.float32).copy()
+    supersample = 4
+    pixels_per_mm = supersample / scale_mm_per_pixel
+    close_radius = int(round(close_mm * pixels_per_mm))
+    sigma = sigma_mm * pixels_per_mm
 
-    closed = np.vstack((points, points[:1]))
-    segment = np.linalg.norm(np.diff(closed, axis=0), axis=1)
-    cumulative = np.concatenate(([0.0], np.cumsum(segment)))
-    total = cumulative[-1]
-    count = int(total / spacing)
-    if count < 24:
-        return np.asarray(contour, dtype=np.float32).copy()
+    points = np.asarray(contour, dtype=np.float32).reshape(-1, 1, 2)
+    if len(points) < 3:
+        return points.copy()
 
-    s = np.linspace(0.0, total, count, endpoint=False)
-    x = np.interp(s, cumulative, closed[:, 0])
-    y = np.interp(s, cumulative, closed[:, 1])
+    bx, by, bw, bh = cv2.boundingRect(np.rint(points).astype(np.int32))
+    padding = close_radius + int(np.ceil(4 * sigma)) + 4 * supersample
 
-    sigma_samples = sigma / (total / count)
-    radius = min(int(np.ceil(3 * sigma_samples)), count // 2 - 1)
-    offsets = np.arange(-radius, radius + 1)
-    kernel = np.exp(-0.5 * (offsets / sigma_samples) ** 2)
-    kernel /= kernel.sum()
-
-    def circular_filter(values):
-        padded = np.pad(values, radius, mode="wrap")
-        return np.convolve(padded, kernel, mode="valid")
-
-    smoothed = np.column_stack((circular_filter(x), circular_filter(y)))
-    simplified = cv2.approxPolyDP(
-        smoothed.astype(np.float32).reshape(-1, 1, 2), 0.2, True
+    mask = np.zeros(
+        (bh * supersample + 2 * padding, bw * supersample + 2 * padding),
+        dtype=np.uint8
     )
-    return simplified.astype(np.float32)
+    shifted = np.rint(
+        (points - np.array([[[bx, by]]], dtype=np.float32)) * supersample
+    ).astype(np.int32)
+    shifted[:, 0, 0] += padding
+    shifted[:, 0, 1] += padding
+    cv2.drawContours(mask, [shifted], -1, 255, thickness=cv2.FILLED)
+
+    # 1. Outward-only rounding of concave corners.
+    closed = mask
+    if close_radius > 0:
+        kernel_size = 2 * close_radius + 1
+        kernel = cv2.getStructuringElement(
+            cv2.MORPH_ELLIPSE, (kernel_size, kernel_size)
+        )
+        closed = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    inside = closed > 0
+
+    # 2. Blur and threshold; the threshold never goes above 0.5 and is
+    # lowered until every pixel of the closed shape is retained.
+    blurred = cv2.GaussianBlur(
+        inside.astype(np.float32), (0, 0), sigma
+    )
+    threshold = float(np.clip(blurred[inside].min(), 0.25, 0.5))
+    smoothed = blurred >= threshold
+
+    # 3. Containment guarantee, plus one supersampled pixel of margin so
+    # the traced edge sits outside the filled region, not on it.
+    result = (smoothed | inside).astype(np.uint8) * 255
+    result = cv2.dilate(result, np.ones((3, 3), np.uint8))
+
+    found, _ = cv2.findContours(
+        result, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE
+    )
+    if not found:
+        return points.copy()
+    best = max(found, key=cv2.contourArea).astype(np.float32)
+    best[:, 0, 0] = (best[:, 0, 0] - padding) / supersample + bx
+    best[:, 0, 1] = (best[:, 0, 1] - padding) / supersample + by
+
+    # Very fine simplification (0.1 px, about 0.03 mm) to keep DXFs light.
+    return cv2.approxPolyDP(best, 0.1, True).astype(np.float32)
+
+
+def build_outline(contour, offset_mm, scale_mm_per_pixel):
+    """Offset a tool outline; smooth it only when an offset is applied."""
+    adjusted = offset_contour(contour, offset_mm, scale_mm_per_pixel)
+    if offset_mm <= 0:
+        return adjusted
+    return smooth_contour(adjusted, scale_mm_per_pixel)
 
 
 def make_tool_preview(image, original_contour, offset_contour):
@@ -1501,7 +1542,7 @@ if original is not None:
                     for i in kept_indices
                 ]
                 adjusted_contours = [
-                    smooth_contour(offset_contour(contour, offset_mm, scale))
+                    build_outline(contour, offset_mm, scale)
                     for contour, offset_mm in zip(kept_contours, offsets_mm)
                 ]
 
@@ -1584,3 +1625,4 @@ st.caption(
     "Always inspect the detected boundary and DXF outlines before using "
     "the exported files for machining."
 )
+
