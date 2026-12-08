@@ -1372,9 +1372,11 @@ if original is not None:
 
             simplify_factor = st.slider(
                 "**Outline simplification (higher = fewer points)**",
-                min_value=0.0001,
+                min_value=0.000,
                 max_value=0.005,
                 value=0.0008,
+                step=0.0001,
+                format="%.4f"
 
             )
 
