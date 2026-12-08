@@ -1158,7 +1158,7 @@ if "upload_id" not in st.session_state:
 st.subheader("1. Capture or upload your shadowbox image")
 
 image_source = st.radio(
-    "Choose how to capture the shadowbox image",
+    "Choose how to capture the shadowbox image:",
     ["Integrated Camera", "Upload image"],
     horizontal=True,
     key="image_source_choice"
@@ -1243,7 +1243,7 @@ if original is not None:
         st.session_state.pop("preview_tool_index", None)
         st.session_state.pop("open_preview_index", None)
 
-    st.write("Selected Image")
+    st.write("Selected Image:")
     display_original = original
     if st.session_state.processed and st.session_state.processed.get("upload_id") == current_id:
         display_original = st.session_state.processed.get("lens_corrected_image", original)
@@ -1363,7 +1363,7 @@ if original is not None:
         st.subheader("4. Detect tools")
 
         with st.expander("Adjust processing settings"):
-            min_area = st.number_input(
+            min_area = st.slider(
                 "Minimum contour area (pixels²)",
                 min_value=100,
                 max_value=100000,
@@ -1371,12 +1371,11 @@ if original is not None:
                 step=500
             )
 
-            simplify_factor = st.number_input(
+            simplify_factor = st.slider(
                 "Outline simplification (higher = fewer points)",
                 min_value=0.0001,
                 max_value=0.02,
                 value=0.0008,
-                step=0.0001,
                 format="%.4f"
             )
 
@@ -1386,6 +1385,11 @@ if original is not None:
                 max_value=255,
                 value=70
             )
+             st.caption(
+                 "**Minimum contour area:** Sets the minimum size an object must be to be recognised as a tool.  \n"
+                 "**Outline simplification:** Controls how much detail is removed from the detected outline to create a simpler shape.  \n"
+                 "**Image threshold:** Controls how the image is separated into the tool and background, affecting how accurately the tool's edges are detected."
+             )
 
         if st.button("Detect tools", type="primary"):
             try:
@@ -1625,4 +1629,5 @@ st.caption(
     "Always inspect the detected boundary and DXF outlines before using "
     "the exported files for machining."
 )
+
 
