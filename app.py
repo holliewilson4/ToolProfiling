@@ -1366,7 +1366,7 @@ if original is not None:
             min_area = st.slider(
                 "**Minimum contour area (pixels²)**",
                 min_value=100,
-                max_value=100000,
+                max_value=50000,
                 value=MIN_CONTOUR_AREA,
                 step=500
             )
@@ -1377,9 +1377,9 @@ if original is not None:
             simplify_factor = st.slider(
                 "**Outline simplification (higher = fewer points)**",
                 min_value=0.0001,
-                max_value=0.02,
+                max_value=0.005,
                 value=0.0008,
-                format="%.4f"
+
             )
 
             st.caption(
