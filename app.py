@@ -1379,7 +1379,8 @@ if original is not None:
                 min_value=0.0001,
                 max_value=0.005,
                 value=0.0008,
-
+                step=0.0001,
+                format="%.4f"
             )
 
             st.caption(
