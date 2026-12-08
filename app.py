@@ -697,6 +697,20 @@ def auto_correct_lightbed_distortion(image, bed_width_mm, bed_height_mm):
     return corrected_image, corrected_corners, (k1, k2)
 
 
+def expand_bed_corners(corners, image_shape, margin_fraction=0.012):
+    """Expand the detected quadrilateral slightly to retain its complete outer edge."""
+    points = np.asarray(corners, dtype=np.float32).reshape(4, 2)
+    centre = points.mean(axis=0)
+    expanded = centre + (points - centre) * (1.0 + margin_fraction)
+
+    # Keep source coordinates inside the photograph; warpPerspective will
+    # otherwise fill areas outside the camera frame with black pixels.
+    height, width = image_shape[:2]
+    expanded[:, 0] = np.clip(expanded[:, 0], 0, width - 1)
+    expanded[:, 1] = np.clip(expanded[:, 1], 0, height - 1)
+    return expanded.astype(np.float32)
+
+
 def crop_and_calibrate(image, corners, bed_width_mm, bed_height_mm):
     """
     Perspective-correct and crop the photograph to the detected bed.
@@ -707,7 +721,7 @@ def crop_and_calibrate(image, corners, bed_width_mm, bed_height_mm):
     output_width = max(1, int(round(bed_width_mm * OUTPUT_PIXELS_PER_MM)))
     output_height = max(1, int(round(bed_height_mm * OUTPUT_PIXELS_PER_MM)))
 
-    source = np.asarray(corners, dtype=np.float32)
+    source = expand_bed_corners(corners, image.shape)
 
     destination = np.float32([
         [0, 0],
@@ -747,7 +761,7 @@ def draw_bed_detection(image, corners, bed_width_mm, bed_height_mm):
     output_width = bed_width_px + 2 * margin_px
     output_height = bed_height_px + 2 * margin_px
 
-    source = np.asarray(corners, dtype=np.float32)
+    source = expand_bed_corners(corners, image.shape)
     destination = np.float32([
         [margin_px, margin_px],
         [margin_px + bed_width_px - 1, margin_px],
@@ -1249,7 +1263,7 @@ if original is not None:
     if st.session_state.processed and st.session_state.processed.get("upload_id") == current_id:
         display_original = st.session_state.processed.get("lens_corrected_image", original)
     st.image(
-        display_original,
+        display_sized(display_original, max_width=1600, max_height=1200),
         use_container_width=True
     )
 
@@ -1344,10 +1358,10 @@ if original is not None:
         st.image(
             display_sized(
                 detection_preview,
-                max_width=LIGHTBED_PREVIEW_WIDTH,
-                max_height=LIGHTBED_PREVIEW_HEIGHT
+                max_width=1600,
+                max_height=1200
             ),
-            width=LIGHTBED_PREVIEW_WIDTH
+            use_container_width=True
         )
 
         st.info(
@@ -1469,10 +1483,10 @@ if original is not None:
                 st.image(
                     display_sized(
                         preview,
-                        max_width=DISPLAY_MAX_WIDTH,
-                        max_height=DISPLAY_MAX_HEIGHT
+                        max_width=1600,
+                        max_height=1200
                     ),
-                    width=DISPLAY_MAX_WIDTH
+                    use_container_width=True
                 )
 
                 st.subheader("Keep, reject or restore outlines")
