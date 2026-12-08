@@ -1385,11 +1385,11 @@ if original is not None:
                 max_value=255,
                 value=70
             )
-             st.caption(
-                 "**Minimum contour area:** Sets the minimum size an object must be to be recognised as a tool.  \n"
-                 "**Outline simplification:** Controls how much detail is removed from the detected outline to create a simpler shape.  \n"
-                 "**Image threshold:** Controls how the image is separated into the tool and background, affecting how accurately the tool's edges are detected."
-             )
+            st.caption(
+                "**Minimum contour area:** Sets the minimum size an object must be to be recognised as a tool.  \n"
+                "**Outline simplification:** Controls how much detail is removed from the detected outline to create a simpler shape.  \n"
+                "**Image threshold:** Controls how the image is separated into the tool and background, affecting how accurately the tool's edges are detected."
+            )
 
         if st.button("Detect tools", type="primary"):
             try:
