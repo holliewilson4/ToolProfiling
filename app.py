@@ -1364,7 +1364,7 @@ if original is not None:
 
         with st.expander("Adjust processing settings"):
             min_area = st.slider(
-                "Minimum contour area (pixels²)",
+                "**Minimum contour area (pixels²)**",
                 min_value=100,
                 max_value=100000,
                 value=MIN_CONTOUR_AREA,
@@ -1375,7 +1375,7 @@ if original is not None:
             )
 
             simplify_factor = st.slider(
-                "Outline simplification (higher = fewer points)",
+                "**Outline simplification (higher = fewer points)**",
                 min_value=0.0001,
                 max_value=0.02,
                 value=0.0008,
@@ -1383,23 +1383,17 @@ if original is not None:
             )
 
             st.caption(
-                "Sets the minimum size an object must be to be recognised as a tool.  \n"
+                "Controls how much detail is removed from the detected outline to create a simpler shape.  \n"
             )
 
             threshold_value = st.slider(
-                "Image threshold",
+                "**Image threshold**",
                 min_value=0,
                 max_value=255,
                 value=70
             )
             st.caption(
-                "Sets the minimum size an object must be to be recognised as a tool.  \n"
-            )
-
-            st.caption(
-                "**Minimum contour area:** Sets the minimum size an object must be to be recognised as a tool.  \n"
-                "**Outline simplification:** Controls how much detail is removed from the detected outline to create a simpler shape.  \n"
-                "**Image threshold:** Controls how the image is separated into the tool and background, affecting how accurately the tool's edges are detected."
+                "Controls how the image is separated into the tool and background, affecting how accurately the tool's edges are detected.  \n"
             )
 
         if st.button("Detect tools", type="primary"):
