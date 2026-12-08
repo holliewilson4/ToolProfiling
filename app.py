@@ -1398,7 +1398,7 @@ if original is not None:
                 "**Outline simplification (higher = fewer points)**",
                 min_value=0.000,
                 max_value=0.005,
-                value=0.0008,
+                value=0.0004,
                 step=0.0001,
                 format="%.4f"
 
@@ -1412,7 +1412,7 @@ if original is not None:
                 "**Image threshold**",
                 min_value=0,
                 max_value=255,
-                value=70
+                value=120
             )
             st.caption(
                 "Controls how the image is separated into the tool and background, affecting how accurately the tool's edges are detected.  \n"
