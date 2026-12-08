@@ -1259,11 +1259,10 @@ if original is not None:
 
 
     st.write("Selected Image:")
-    display_original = original
-    if st.session_state.processed and st.session_state.processed.get("upload_id") == current_id:
-        display_original = st.session_state.processed.get("lens_corrected_image", original)
+    # Always show the untouched uploaded/captured photograph here.
+    # Calibration results must never replace or modify the source preview.
     st.image(
-        display_sized(display_original, max_width=1600, max_height=1200),
+        display_sized(original, max_width=1600, max_height=1200),
         use_container_width=True
     )
 
@@ -1301,11 +1300,22 @@ if original is not None:
     if st.button("Detect lightbed and calibrate", type="primary"):
         with st.spinner("Locating the lightbed and correcting the photograph..."):
             try:
-                lens_corrected_image, corners, distortion = auto_correct_lightbed_distortion(
+                # Detect the lightbed directly in the original photograph.
+                # The automatic radial correction was remapping the image before
+                # calibration and could pull the outer lightbed edges inwards.
+                # Keep the source pixels unchanged so the full bed remains available.
+                detection = find_bed_corners(
                     original,
                     bed_width_mm,
                     bed_height_mm
                 )
+                if detection is None:
+                    corners = None
+                else:
+                    corners, _ = detection
+
+                lens_corrected_image = original
+                distortion = (0.0, 0.0)
 
                 if corners is None:
                     st.session_state.processed = None
