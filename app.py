@@ -1243,21 +1243,17 @@ if original is not None:
         st.session_state.pop("preview_tool_index", None)
         st.session_state.pop("open_preview_index", None)
 
+
     st.write("Selected Image:")
     display_original = original
     if st.session_state.processed and st.session_state.processed.get("upload_id") == current_id:
         display_original = st.session_state.processed.get("lens_corrected_image", original)
     st.image(
-        display_sized(
-            display_original,
-            max_width=UPLOAD_PREVIEW_WIDTH,
-            max_height=UPLOAD_PREVIEW_HEIGHT
-        ),
-        width=UPLOAD_PREVIEW_WIDTH
+        display_original,
+        use_container_width=True
     )
 
     st.subheader("2. Lightbed Dimensions")
-
     dimension_col1, dimension_col2 = st.columns(2)
 
     with dimension_col1:
@@ -1379,8 +1375,7 @@ if original is not None:
                 min_value=0.0001,
                 max_value=0.005,
                 value=0.0008,
-                step=0.0001,
-                format="%.4f"
+
             )
 
             st.caption(
