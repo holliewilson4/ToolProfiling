@@ -1370,6 +1370,9 @@ if original is not None:
                 value=MIN_CONTOUR_AREA,
                 step=500
             )
+            st.caption(
+                "Sets the minimum size an object must be to be recognised as a tool.  \n"
+            )
 
             simplify_factor = st.slider(
                 "Outline simplification (higher = fewer points)",
@@ -1379,12 +1382,20 @@ if original is not None:
                 format="%.4f"
             )
 
+            st.caption(
+                "Sets the minimum size an object must be to be recognised as a tool.  \n"
+            )
+
             threshold_value = st.slider(
                 "Image threshold",
                 min_value=0,
                 max_value=255,
                 value=70
             )
+            st.caption(
+                "Sets the minimum size an object must be to be recognised as a tool.  \n"
+            )
+
             st.caption(
                 "**Minimum contour area:** Sets the minimum size an object must be to be recognised as a tool.  \n"
                 "**Outline simplification:** Controls how much detail is removed from the detected outline to create a simpler shape.  \n"
